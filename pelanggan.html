@@ -203,6 +203,20 @@ function fmtHp(raw) {
   if (n.startsWith('62')) n = '0' + n.slice(2);
   return n.replace(/^(\d{4})(\d{4})(\d+)$/, '$1-$2-$3');
 }
+// Satu format nomor untuk semua data CRM: 62xxxxxxxx
+function normHP(wa) {
+  let n = String(wa || '').split('@')[0].replace(/\D/g, '');
+  if (!n) return '';
+  if (n.startsWith('00')) n = n.slice(2);
+  if (n.startsWith('0')) n = '62' + n.slice(1);
+  if (!n.startsWith('62')) n = '62' + n;
+  return n;
+}
+function hpVariants(wa) {
+  const n = normHP(wa);
+  return n ? [...new Set([n, '0' + n.slice(2)])] : ['-'];
+}
+
 function todayISO() { return new Date().toISOString().slice(0,10); }
 </script>
 <script src="js/app.js"></script>
@@ -447,9 +461,12 @@ async function saveResi(id) {
       user_id:       order.user_id,
       product_id:    order.product_id || null,
       nama_customer: order.customer_nama,
-      nomer_hp:      order.customer_phone,
+      nomer_hp:      normHP(order.customer_phone),
       produk:        order.product_nama || '',
       jumlah_produk: order.qty || 1,
+      // total & cara bayar ikut disimpan supaya pesan FU ({total_cod}) membaca dari order ini
+      jumlah_cod:    order.bayar === 'cod' ? (order.total_harga || null) : null,
+      payment:       order.bayar || null,
       alamat:        alamatStr,
       nomer_resi:    nomerResi,
       ekspedisi:     ekspedisi || null,
@@ -601,7 +618,7 @@ async function submitAddRO() {
     let alamatVal = _roSelectedCust.alamat || null;
     if (!alamatVal) {
       const lastOrders = await sbGet('orders',
-        `nomer_hp=eq.${_roSelectedCust.wa_number}&order=created_at.desc&limit=1&select=alamat`).catch(() => []);
+        `nomer_hp=in.(${hpVariants(_roSelectedCust.wa_number).join(',')})&order=created_at.desc&limit=1&select=alamat`).catch(() => []);
       if (lastOrders.length && lastOrders[0].alamat) alamatVal = lastOrders[0].alamat;
     }
 
@@ -615,7 +632,7 @@ async function submitAddRO() {
       alamat: alamatVal,
       status: 'pending',
       customer_nama: _roSelectedCust.nama,
-      customer_phone: _roSelectedCust.wa_number,
+      customer_phone: normHP(_roSelectedCust.wa_number),
       product_nama: prod?.nama || '',
       created_at: new Date().toISOString(),
     };

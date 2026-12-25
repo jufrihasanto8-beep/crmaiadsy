@@ -14,6 +14,7 @@ const SB_KEY      = process.env.SUPABASE_SERVICE_KEY;
 const BAILEYS     = process.env.BAILEYS_URL;
 const SECRET      = process.env.WEBHOOK_SECRET;
 const CRON_SECRET = process.env.CRON_SECRET;
+const { phoneInFilter } = require('./_lib/phone');
 
 const DEFAULT_SEND_HOUR  = 9;   // jam 9 WIB default kalau belum ada history balas
 const SPREAD_WINDOW_H    = 12;  // spread dalam 12 jam dari jam target (9 pagi - 9 malam)
@@ -30,6 +31,64 @@ const DEDUP_WINDOW_DAYS         = 7;
 const DEDUP_WINDOW_REORDER_DAYS = 14;
 
 function isInfoRule(rule) { return INFO_TIPES.has(rule?.tipe); }
+
+// Percakapan untuk dicatat: utamakan percakapan produk jadwal ini (1 customer bisa
+// beli beberapa produk; chat tiap produk terpisah di inbox), lalu percakapan lain.
+async function cariPercakapan(s) {
+  const base = `user_id=eq.${s.user_id}&customer_id=eq.${s.customer_id}&status=neq.selesai&order=last_msg_at.desc.nullslast&limit=1`;
+  if (s.product_id) {
+    const c = await sb('conversations', `${base}&product_id=eq.${s.product_id}`).catch(() => []);
+    if (c.length) return c;
+  }
+  return sb('conversations', base);
+}
+
+const ORDER_SEL = 'select=id,produk,product_id,nomer_resi,ekspedisi,status_resi,alamat,jumlah_cod,qty,jumlah_produk';
+
+/**
+ * Order yang dibaca untuk isi pesan ({resi}, {produk}, {total_cod}, ...).
+ * Urutan: order yang ditempel ke jadwal (kolom order_id, atau id di dedup_key) →
+ * kalau jadwal lama tidak punya: order terbaru nomor ini untuk produk jadwal →
+ * order terbaru nomor ini. Nomor dicari dalam format 62xxx DAN 0xxx (data lama).
+ */
+async function orderUntukJadwal(s, customer, { repeatTable = false } = {}) {
+  const ambil = async (q) => (await sb('orders', `${q}&${ORDER_SEL}`).catch(() => []))[0] || null;
+
+  if (s.order_id) {
+    const o = await ambil(`id=eq.${encodeURIComponent(s.order_id)}`);
+    if (o) return o;
+  }
+  const idDariKey = orderIdFromDedup(s.dedup_key);
+  if (idDariKey) {
+    if (!repeatTable) {
+      const o = await ambil(`id=eq.${encodeURIComponent(idDariKey)}`);
+      if (o) return o;
+    } else {
+      // Jadwal pelanggan: id di dedup_key = repeat_orders.id → cari order dengan resi yang sama
+      const ro = (await sb('repeat_orders',
+        `id=eq.${encodeURIComponent(idDariKey)}&select=nomer_resi,product_nama,qty,total_harga,bayar,ekspedisi,alamat`
+      ).catch(() => []))[0];
+      if (ro?.nomer_resi) {
+        const o = await ambil(`nomer_resi=eq.${encodeURIComponent(ro.nomer_resi)}&user_id=eq.${s.user_id}&limit=1`);
+        if (o) return o;
+      }
+      if (ro) {
+        return {
+          produk: ro.product_nama || null, nomer_resi: ro.nomer_resi || null, ekspedisi: ro.ekspedisi || null,
+          status_resi: null, alamat: typeof ro.alamat === 'string' ? ro.alamat : null,
+          jumlah_cod: ro.bayar === 'cod' ? ro.total_harga : null, qty: ro.qty || 1, jumlah_produk: ro.qty || 1,
+        };
+      }
+    }
+  }
+  if (!customer?.wa_number) return null;
+  const hp = phoneInFilter('nomer_hp', customer.wa_number);
+  if (s.product_id) {
+    const o = await ambil(`${hp}&user_id=eq.${s.user_id}&product_id=eq.${s.product_id}&order=created_at.desc&limit=1`);
+    if (o) return o;
+  }
+  return ambil(`${hp}&user_id=eq.${s.user_id}&order=created_at.desc&limit=1`);
+}
 function isReorderRule(rule, ruleNama) { return rule?.tipe === 'reorder' || ruleNama === 'reorder_auto'; }
 
 // dedup_key format baru: "<customer>:<rule>:<produk>:o:<order_id>" → ambil order_id-nya
@@ -192,7 +251,7 @@ async function reEngageWithAI(text, customer, noReplyCount, apiKey, baseUrl) {
       system: `Kamu menulis ulang pesan WhatsApp untuk customer yang sudah ${noReplyCount}x tidak membalas pesan sebelumnya. Tujuan: buat pesan yang lebih mungkin dibalas. ${strategy} Jangan ubah nama atau data spesifik. Balas HANYA teks pesannya.`,
       messages: [{
         role: 'user',
-        content: `Customer: ${customer.nama || 'Kak'}, produk: ${customer.produk || 'produk'}.\n\nPesan asli:\n${text}\n\nTulis versi re-engagement-nya:`
+        content: `Customer: ${customer.nama || 'Kak'}, produk: ${customer.produk_jadwal || customer.produk || 'produk'}.\n\nPesan asli:\n${text}\n\nTulis versi re-engagement-nya:`
       }]
     });
     return msg.content[0].text.trim();
@@ -213,7 +272,7 @@ async function generatePesan(rule, customer, order, apiKey, reEngage = false, ba
     // Rephrase dulu sebelum isi variabel — supaya AI tidak mangle nilai spesifik seperti Rp{total_cod}
     let rephrased;
     if (reEngage && rawText.length > 20) {
-      rephrased = await reEngageWithAI(rawText, customer, customer.fu_no_reply_count || MAX_NO_REPLY, apiKey, baseUrl);
+      rephrased = await reEngageWithAI(rawText, { ...customer, produk_jadwal: order?.produk }, customer.fu_no_reply_count || MAX_NO_REPLY, apiKey, baseUrl);
     } else if (rawText.length > 20) {
       rephrased = await rephraseWithAI(rawText, apiKey, baseUrl);
     } else {
@@ -223,7 +282,7 @@ async function generatePesan(rule, customer, order, apiKey, reEngage = false, ba
     // Isi variabel setelah rephrase
     const text = rephrased
       .replace(/{nama}/g,        customer.nama         || 'Kak')
-      .replace(/{produk}/g,      customer.produk       || order?.produk || 'produk')
+      .replace(/{produk}/g,      order?.produk || customer.produk || 'produk')
       .replace(/{hari}/g,        hari)
       .replace(/{resi}/g,        order?.nomer_resi     || '-')
       .replace(/{ekspedisi}/g,   order?.ekspedisi      || '-')
@@ -241,8 +300,8 @@ async function generatePesan(rule, customer, order, apiKey, reEngage = false, ba
   const client = new Anthropic({ apiKey, baseURL: baseUrl || ANTHROPIC_BASE });
 
   const prompt = reEngage
-    ? `Buat 1 pesan WA singkat yang memancing balasan untuk customer ${customer.nama || 'Kak'} yang beli ${customer.produk || 'produk'} — dia sudah ${customer.fu_no_reply_count || MAX_NO_REPLY}x tidak balas pesan sebelumnya. Ini pesan reorder reminder. Buat pertanyaan yang mudah dijawab, max 2 kalimat. Balas hanya teks pesannya.`
-    : `Buat 1 pesan follow-up WA singkat (max 2 kalimat) untuk customer ${customer.nama || 'Kak'} yang beli ${customer.produk || 'produk'}, ini hari ke-${rule.hari_setelah_delivered} setelah barang diterima. Balas hanya teks pesannya.`;
+    ? `Buat 1 pesan WA singkat yang memancing balasan untuk customer ${customer.nama || 'Kak'} yang beli ${order?.produk || customer.produk || 'produk'} — dia sudah ${customer.fu_no_reply_count || MAX_NO_REPLY}x tidak balas pesan sebelumnya. Ini pesan reorder reminder. Buat pertanyaan yang mudah dijawab, max 2 kalimat. Balas hanya teks pesannya.`
+    : `Buat 1 pesan follow-up WA singkat (max 2 kalimat) untuk customer ${customer.nama || 'Kak'} yang beli ${order?.produk || customer.produk || 'produk'}, ini hari ke-${rule.hari_setelah_delivered} setelah barang diterima. Balas hanya teks pesannya.`;
 
   const msg = await client.messages.create({
     model: 'claude-haiku-5-5',
@@ -439,20 +498,8 @@ module.exports = async function handler(req, res) {
         const userAI = await getUserAIConfig(s.user_id);
         const apiKey = userAI.key;
 
-        // Pakai order yang dijadwalkan (dari dedup_key), fallback ke order terbaru customer
-        const ORDER_SEL = 'select=produk,nomer_resi,ekspedisi,status_resi,alamat,jumlah_cod,qty,jumlah_produk';
-        let order = null;
-        const schedOrderId = orderIdFromDedup(s.dedup_key);
-        if (schedOrderId) {
-          const rows = await sb('orders', `id=eq.${encodeURIComponent(schedOrderId)}&${ORDER_SEL}`).catch(() => []);
-          order = rows[0] || null;
-        }
-        if (!order) {
-          const orders = await sb('orders',
-            `nomer_hp=eq.${customer.wa_number}&user_id=eq.${s.user_id}&order=created_at.desc&limit=1&${ORDER_SEL}`
-          ).catch(() => []);
-          order = orders[0] || null;
-        }
+        // Order milik jadwal ini (bukan sekadar order terbaru customer)
+        const order = await orderUntukJadwal(s, customer);
 
         // Jadwal yang sudah lewat >3 hari tidak dikirim lagi (backlog lama waktu cron belum jalan)
         if (s.scheduled_date && s.scheduled_date < staleCutoff) {
@@ -503,8 +550,7 @@ module.exports = async function handler(req, res) {
         await sendWA(sessionId, customer.wa_number, pesan, pesanImage || null);
 
         // Buat / update conversation
-        let convs = await sb('conversations',
-          `user_id=eq.${s.user_id}&customer_id=eq.${s.customer_id}&status=neq.selesai&limit=1`);
+        let convs = await cariPercakapan(s);
         let convId;
 
         // Context FU untuk diinject ke state conversation — dipakai webhook saat customer balas
@@ -530,7 +576,7 @@ module.exports = async function handler(req, res) {
         } else {
           const newConv = await sb('conversations', '', {
             method: 'POST',
-            body: { user_id: s.user_id, customer_id: s.customer_id, product_id: customer.product_id || null, status: 'baru', sumber: 'fu', state: fuContext, last_msg_at: nowIso }
+            body: { user_id: s.user_id, customer_id: s.customer_id, product_id: s.product_id || customer.product_id || null, status: 'baru', sumber: 'fu', state: fuContext, last_msg_at: nowIso }
           });
           convId = newConv[0].id;
         }
@@ -642,10 +688,8 @@ module.exports = async function handler(req, res) {
             const pelUserAI = await getUserAIConfig(s.user_id);
             const apiKey = pelUserAI.key;
 
-            const orders = await sb('orders',
-              `nomer_hp=eq.${customer.wa_number}&user_id=eq.${s.user_id}&order=created_at.desc&limit=1&select=produk,nomer_resi,ekspedisi,status_resi,alamat,jumlah_cod`
-            ).catch(() => []);
-            const order = orders[0] || null;
+            // Order milik jadwal ini (repeat order yang dijadwalkan), bukan sekadar order terbaru
+            const order = await orderUntukJadwal(s, customer, { repeatTable: true });
 
             if (rule?.tipe === 'sebelum_deliv' && order?.status_resi === 'SAMPAI') {
               await sb('followup_schedule_pelanggan', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
@@ -680,8 +724,7 @@ module.exports = async function handler(req, res) {
             await sendWA(sessionId, customer.wa_number, pesan, pesanImage || null);
 
             // Conversation
-            let convs = await sb('conversations',
-              `user_id=eq.${s.user_id}&customer_id=eq.${s.customer_id}&status=neq.selesai&limit=1`);
+            let convs = await cariPercakapan(s);
             let convId;
             const fuContext = {
               fu_rule_nama: rule.nama || s.rule_nama || null,
@@ -701,7 +744,7 @@ module.exports = async function handler(req, res) {
             } else {
               const newConv = await sb('conversations', '', {
                 method: 'POST',
-                body: { user_id: s.user_id, customer_id: s.customer_id, product_id: customer.product_id || null, status: 'baru', sumber: 'fu', state: fuContext, last_msg_at: nowIso }
+                body: { user_id: s.user_id, customer_id: s.customer_id, product_id: s.product_id || customer.product_id || null, status: 'baru', sumber: 'fu', state: fuContext, last_msg_at: nowIso }
               });
               convId = newConv[0].id;
             }

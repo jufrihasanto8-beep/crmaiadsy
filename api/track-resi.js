@@ -8,6 +8,7 @@
 const { trackShipment, trackPos } = require('../lib/mengantar');
 const { generateSchedules, sbAll } = require('./_lib/schedules');
 const { getAuthUser, safeEqual } = require('./_lib/auth');
+const { phoneInFilter } = require('./_lib/phone');
 
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -173,7 +174,7 @@ async function handleWebhook(req, res) {
       const custPatch = { updated_at: now };
       if (stage === 'SAMPAI') custPatch.tgl_delivered = now.slice(0, 10);
       await sb('customers',
-        `wa_number=eq.${encodeURIComponent(order.nomer_hp)}&user_id=eq.${order.user_id}`,
+        `${phoneInFilter('wa_number', order.nomer_hp)}&user_id=eq.${order.user_id}`,
         { method: 'PATCH', body: custPatch }
       ).catch(() => {});
     }
@@ -274,7 +275,7 @@ async function handleCron(req, res) {
           results.changed++;
           if (stage === 'SAMPAI' && o.nomer_hp) {
             await sb('customers',
-              `wa_number=eq.${encodeURIComponent(o.nomer_hp)}&user_id=eq.${o.user_id}`,
+              `${phoneInFilter('wa_number', o.nomer_hp)}&user_id=eq.${o.user_id}`,
               { method: 'PATCH', body: { tgl_delivered: nowIso.slice(0, 10), updated_at: nowIso } }
             ).catch(() => {});
           }
