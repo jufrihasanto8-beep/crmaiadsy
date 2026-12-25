@@ -190,7 +190,7 @@ Tulis pesannya langsung, tanpa penjelasan.`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
         body: JSON.stringify({
-          model: image_url ? 'claude-sonnet-4-6' : 'claude-haiku-4-5-20251001',
+          model: 'claude-haiku-5-5',
           max_tokens: 150,
           messages: [{ role: 'user', content: userContent }],
         }),
@@ -297,7 +297,7 @@ Balas HANYA JSON:
       const cr = await fetchWithTimeout(`${resolveAIBase(product)}/v1/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 2000, messages: [{ role: 'user', content: prompt }] }),
+        body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 2000, messages: [{ role: 'user', content: prompt }] }),
       }, 55000);
       if (!cr.ok) throw new Error(`Claude: ${await cr.text()}`);
       const cd = await cr.json();
@@ -334,7 +334,7 @@ Balas HANYA JSON:
       const response = await fetchWithTimeout(`${resolveAIBase(product)}/v1/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 400, messages: [{ role: 'user', content: insightPrompt }] }),
+        body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 400, messages: [{ role: 'user', content: insightPrompt }] }),
       }, 20000);
       const data = await response.json();
       if (data.error) return res.status(500).json({ error: data.error.message });
@@ -495,7 +495,7 @@ Rules:
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
+        model: 'claude-haiku-5-5',
         max_tokens: 200,
         system: sysPrompt,
         messages: alternating,

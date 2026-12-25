@@ -92,7 +92,7 @@ async function analyzeWithClaude(conversations, apiKey, baseUrl) {
   const client = new Anthropic({ apiKey: key, baseURL: baseUrl || ANTHROPIC_BASE });
 
   const msg = await client.messages.create({
-    model: 'claude-sonnet-4-6',
+    model: 'claude-haiku-5-5',
     max_tokens: 2000,
     system: `Kamu adalah analis penjualan yang ahli membaca percakapan WhatsApp antara customer dan CS/bot.
 Tugasmu: analisis percakapan yang diberikan dan ekstrak:

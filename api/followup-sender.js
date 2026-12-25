@@ -11,9 +11,9 @@
 
 const SB_URL      = process.env.SUPABASE_URL;
 const SB_KEY      = process.env.SUPABASE_SERVICE_KEY;
-const BAILEYS     = process.env.BAILEYS_URL || 'http://13.140.178.4:3000';
-const SECRET      = process.env.WEBHOOK_SECRET || 'adsysukses2026';
-const CRON_SECRET = process.env.CRON_SECRET || 'adsysukses2026';
+const BAILEYS     = process.env.BAILEYS_URL;
+const SECRET      = process.env.WEBHOOK_SECRET;
+const CRON_SECRET = process.env.CRON_SECRET;
 
 const DEFAULT_SEND_HOUR  = 9;   // jam 9 WIB default kalau belum ada history balas
 const SPREAD_WINDOW_H    = 12;  // spread dalam 12 jam dari jam target (9 pagi - 9 malam)
@@ -104,7 +104,7 @@ async function rephraseWithAI(text, apiKey, baseUrl) {
     const { default: Anthropic } = await import('@anthropic-ai/sdk');
     const client = new Anthropic({ apiKey, baseURL: baseUrl || ANTHROPIC_BASE });
     const msg = await client.messages.create({
-      model: 'claude-haiku-4-5-20251001',
+      model: 'claude-haiku-5-5',
       max_tokens: 200,
       system: 'Kamu adalah asisten yang menulis ulang pesan WhatsApp. Tugasmu hanya menulis ulang pesan yang diberikan dengan kalimat yang sedikit berbeda tapi makna dan informasinya tetap sama persis. Jangan tambah atau kurangi informasi apapun. Jangan ubah nama, nomor, resi, atau data spesifik. Balas HANYA dengan teks pesan barunya saja, tanpa penjelasan, tanpa tanda kutip.',
       messages: [{
@@ -135,7 +135,7 @@ async function reEngageWithAI(text, customer, noReplyCount, apiKey, baseUrl) {
     const strategy = strategies[Math.min(noReplyCount - MAX_NO_REPLY, strategies.length - 1)];
 
     const msg = await client.messages.create({
-      model: 'claude-haiku-4-5-20251001',
+      model: 'claude-haiku-5-5',
       max_tokens: 150,
       system: `Kamu menulis ulang pesan WhatsApp untuk customer yang sudah ${noReplyCount}x tidak membalas pesan sebelumnya. Tujuan: buat pesan yang lebih mungkin dibalas. ${strategy} Jangan ubah nama atau data spesifik. Balas HANYA teks pesannya.`,
       messages: [{
@@ -193,7 +193,7 @@ async function generatePesan(rule, customer, order, apiKey, reEngage = false, ba
     : `Buat 1 pesan follow-up WA singkat (max 2 kalimat) untuk customer ${customer.nama || 'Kak'} yang beli ${customer.produk || 'produk'}, ini hari ke-${rule.hari_setelah_delivered} setelah barang diterima. Balas hanya teks pesannya.`;
 
   const msg = await client.messages.create({
-    model: 'claude-haiku-4-5-20251001',
+    model: 'claude-haiku-5-5',
     max_tokens: 150,
     messages: [{ role: 'user', content: prompt }]
   });
@@ -237,7 +237,12 @@ function randomDelay() {
   return new Promise(r => setTimeout(r, ms));
 }
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
+  // Guard: env vars wajib
+  if (!BAILEYS || !SB_URL || !SB_KEY) {
+    return res.status(500).json({ error: 'Missing env vars (BAILEYS_URL, SUPABASE_URL, or SUPABASE_SERVICE_KEY)' });
+  }
+
   _userAICache = {}; // Reset cache tiap invocation
   const secret = req.headers['x-cron-secret'];
   if (secret !== CRON_SECRET) return res.status(401).json({ error: 'Unauthorized' });
@@ -718,7 +723,7 @@ async function handleClosingFU(req, res) {
         const promoInfo = product?.diskon_info || '';
 
         const msg = await client.messages.create({
-          model: 'claude-haiku-4-5-20251001',
+          model: 'claude-haiku-5-5',
           max_tokens: 200,
           messages: [{
             role: 'user',

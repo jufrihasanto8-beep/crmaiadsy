@@ -107,7 +107,7 @@ export default async function handler(req, res) {
       const client = new Anthropic({ apiKey, baseURL: aiBase });
 
       const msg = await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: 'claude-haiku-5-5',
         max_tokens: 1024,
         messages: [{
           role: 'user',
@@ -164,7 +164,7 @@ Balas HANYA JSON array: ["pesan1", "pesan2", "pesan3", "pesan4", "pesan5"]`
       // Fallback: generate via AI
       const client = new Anthropic({ apiKey, baseURL: aiBase });
       const msg = await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: 'claude-haiku-5-5',
         max_tokens: 256,
         messages: [{
           role: 'user',
@@ -190,7 +190,7 @@ Balas HANYA teks pesan WA-nya saja (tidak perlu penjelasan).`
       // Kalau ada prompt langsung (dari analytics), pakai itu
       if (directPrompt) {
         const msg = await client.messages.create({
-          model: 'claude-haiku-4-5-20251001',
+          model: 'claude-haiku-5-5',
           max_tokens: 512,
           messages: [{ role: 'user', content: directPrompt }]
         });
@@ -209,7 +209,7 @@ Balas HANYA teks pesan WA-nya saja (tidak perlu penjelasan).`
       const history = msgs.reverse().map(m => `${m.role === 'customer' ? 'Customer' : 'CS/AI'}: ${m.isi}`).join('\n');
 
       const msg = await client.messages.create({
-        model: 'claude-haiku-4-5-20251001',
+        model: 'claude-haiku-5-5',
         max_tokens: 256,
         messages: [{
           role: 'user',

@@ -1,149 +1,27 @@
 /**
- * Vercel Serverless — Webhook dari Baileys
+ * Vercel Serverless — Webhook dari Baileys (CRM)
  * Terima pesan → routing CTWA/form/inbound → Claude template prompt → balas via Baileys
- * Blueprint §2 (routing), §3 (template prompt), §4 (pricing engine akan ditambah)
  */
 
-const SUPABASE_URL       = process.env.SUPABASE_URL;
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
+/* ── IMPORTS dari _lib/ ──────────────────────────────────── */
+const { fetchWithTimeout, sbGet, sbPost, sbPatch, normalizeWA, bulatkan } = require('./_lib/helpers');
+const { sendWA }          = require('./_lib/send');
+const { resolveAI, callClaude, extractLokasiHaiku, updateRingkasan, panggilAI, teksPertama } = require('./_lib/ai');
+const { resolveProduct, getContextMessages, saveMessage, updateConvState } = require('./_lib/customer');
+const { buildTemplatePrompt }   = require('./_lib/prompt-builder-crm');
+const { detectCloseIntent, detectObjeksi, loadClosingInsights, learnResponseTime } = require('./_lib/closing');
+const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require('./_lib/repeat-order');
+
+/* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
 const BAILEYS_URL        = process.env.BAILEYS_URL;
 const WEBHOOK_SECRET     = process.env.WEBHOOK_SECRET;
-const MENGANTAR_KEY      = process.env.MENGANTAR_KEY;
 const GROQ_API_KEY       = process.env.GROQ_API_KEY;
-const WA_GROUP_JID       = process.env.WA_GROUP_JID; // JID grup WA tujuan recap order
-const VALIDASI_URL       = process.env.VALIDASI_SUPABASE_URL;
-const VALIDASI_KEY       = process.env.VALIDASI_SUPABASE_KEY;
+const WA_GROUP_JID       = process.env.WA_GROUP_JID;
 
-/* ── FETCH WITH TIMEOUT ───────────────────────────────────── */
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    return res;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
+/* detectCloseIntent, detectObjeksi → imported from ./_lib/closing */
 
-/* ── SUPABASE HELPERS ─────────────────────────────────────── */
-const sbH = () => ({
-  'Content-Type': 'application/json',
-  'apikey': SUPABASE_SERVICE_KEY,
-  'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}`,
-});
-
-async function sbGet(table, query = '') {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}${query}`, { headers: sbH() });
-  if (!res.ok) throw new Error(`sbGet ${table}: ${await res.text()}`);
-  return res.json();
-}
-
-async function sbPost(table, body) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}`, {
-    method: 'POST',
-    headers: { ...sbH(), 'Prefer': 'return=representation' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`sbPost ${table}: ${await res.text()}`);
-  return res.json();
-}
-
-async function sbPatch(table, query, body) {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}${query}`, {
-    method: 'PATCH',
-    headers: { ...sbH(), 'Prefer': 'return=representation' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`sbPatch ${table}: ${await res.text()}`);
-  return res.json();
-}
-
-/* ── DETEKSI SINYAL KUAT INTENT BELI ─────────────────────── */
-function detectCloseIntent(msg) {
-  if (!msg || msg.length < 3) return false;
-  const m = msg.toLowerCase();
-  // Tanya harga
-  if (/\b(berapa\s+(harga|harganya)|harga(nya)?\s+(berapa|kalau|kalo)|beli\s+\d|mau\s+beli\s+\d|kalau\s+beli|kalo\s+beli)\b/.test(m)) return true;
-  // Tanya ongkir
-  if (/\b(ongkir|ongkos\s+kirim|biaya\s+kirim|biaya\s+pengiriman|gratis\s+ongkir)\b/.test(m)) return true;
-  // Tanya promo / bonus / diskon
-  if (/\b(promo|bonus|diskon|potongan|cashback|gratis|free\s+ongkir|ada\s+promo|ada\s+bonus|ada\s+diskon)\b/.test(m)) return true;
-  return false;
-}
-
-/* ── DETEKSI OBJEKSI CLOSING ──────────────────────────────── */
-function detectObjeksi(msg) {
-  if (!msg || msg.length < 3) return null;
-  const m = msg.toLowerCase();
-  if (/\b(mahal|kemahalan|harganya|terlalu mahal|kurang budget|ga ada budget|belum ada budget|murah(in)?|diskon|nego)\b/.test(m)) return 'harga';
-  if (/\b(marketplace|shopee|tokopedia|lazada|tiktok shop|olshop|online shop|di toko)\b/.test(m)) return 'marketplace';
-  if (/\b(pikir.pikir|pikirin|nanti aja|nanti dulu|besok aja|kapan.kapan|lain kali|belum butuh|belum perlu|belum mau|entar|tar dulu)\b/.test(m)) return 'nanti';
-  if (/\b(ga jadi|gak jadi|enggak jadi|tidak jadi|cancel|batal(in)?|ga mau|gak mau|tidak mau|udah ga|ogah)\b/.test(m)) return 'cancel';
-  return null;
-}
-
-/* ── NORMALISASI NOMOR WA ─────────────────────────────────── */
-function normalizeWA(num) {
-  // Strip @s.whatsapp.net / @lid / @g.us suffix dulu
-  const raw = String(num).split('@')[0];
-  let n = raw.replace(/\D/g, '');
-  if (n.startsWith('0')) n = '62' + n.slice(1);
-  if (!n.startsWith('62')) n = '62' + n;
-  // LID format: hasil normalisasi lebih dari 13 digit = bukan nomor HP asli
-  // Kembalikan digit asli tanpa prefix 62 supaya lookup konsisten
-  if (n.length > 13) return raw.replace(/\D/g, '');
-  return n;
-}
-
-/* ── FIND / CREATE CUSTOMER ───────────────────────────────── */
-async function findOrCreateCustomer(userId, waNumber, nama, replyJid = null) {
-  const normalized = normalizeWA(waNumber);
-  const isLid      = replyJid && replyJid.includes('@lid');
-
-  // Cari by wa_number dulu
-  let existing = await sbGet('customers', `?user_id=eq.${userId}&wa_number=eq.${normalized}`);
-  if (existing.length) {
-    const c = existing[0];
-    // Update reply_jid kalau belum ada (agar lookup future bisa by LID juga)
-    if (replyJid && !c.reply_jid) {
-      await sbPatch('customers', `?id=eq.${c.id}`, { reply_jid: replyJid }).catch(() => {});
-      c.reply_jid = replyJid;
-    }
-    return c;
-  }
-
-  // Kalau tidak ketemu, cari by reply_jid (handle LID yang sudah tersimpan sebelumnya)
-  if (replyJid) {
-    const byJid = await sbGet('customers', `?user_id=eq.${userId}&reply_jid=eq.${encodeURIComponent(replyJid)}`);
-    if (byJid.length) {
-      // Ketemu by LID — update wa_number ke nomor asli yang sudah resolve
-      const old = byJid[0];
-      const updates = {};
-      if (old.wa_number !== normalized && !isLid) {
-        updates.wa_number = normalized;
-        old.wa_number = normalized;
-        console.log(`[customer] Update wa_number LID → ${normalized} untuk id=${old.id}`);
-      }
-      if (Object.keys(updates).length) {
-        await sbPatch('customers', `?id=eq.${old.id}`, updates).catch(() => {});
-      }
-      return old;
-    }
-  }
-
-  // Benar-benar customer baru — simpan reply_jid kalau LID agar next message bisa lookup
-  const rows = await sbPost('customers', {
-    user_id: userId,
-    wa_number: normalized,
-    nama: nama || normalized,
-    ...(isLid ? { reply_jid: replyJid } : {}),
-  });
-  return rows[0];
-}
-
-/* ── FIND / CREATE CONVERSATION ──────────────────────────── */
+/* ── FIND / CREATE CONVERSATION (CRM-specific: prioritas, is_form_lead) ── */
 async function findOrCreateConversation(userId, customerId, sumber, productId) {
   // Kalau ada productId, cari conversation spesifik untuk produk itu dulu
   // Ini penting agar chat Notelli & Jawara tidak tercampur di inbox
@@ -223,262 +101,9 @@ async function findOrCreateConversation(userId, customerId, sumber, productId) {
   return rows[0];
 }
 
-/* ── ROUTING: CTWA referral → produk ─────────────────────── */
-async function resolveProduct(userId, referral, messageText) {
-  // 1. Coba dari CTWA referral
-  if (referral?.ad_id || referral?.headline) {
-    const identifier = referral.ad_id || referral.headline;
-    const mapping = await sbGet('ad_mapping',
-      `?user_id=eq.${userId}&identifier=eq.${encodeURIComponent(identifier)}&aktif=eq.true&limit=1`
-    );
-    if (mapping.length && mapping[0].product_id) {
-      const prod = await sbGet('products', `?id=eq.${mapping[0].product_id}&aktif=eq.true&limit=1`);
-      if (prod.length) return { product: prod[0], sumber: 'ctwa' };
-    }
-  }
-
-  // 2. Fallback: deteksi dari isi chat (keyword sederhana)
-  if (messageText) {
-    const products = await sbGet('products', `?user_id=eq.${userId}&aktif=eq.true`);
-    const msgLower = messageText.toLowerCase();
-    for (const p of products) {
-      const namaLower = p.nama.toLowerCase();
-      if (msgLower.includes(namaLower) || namaLower.split(' ').some(w => w.length > 3 && msgLower.includes(w))) {
-        return { product: p, sumber: 'inbound' };
-      }
-    }
-    // Kembalikan produk pertama aktif jika hanya 1 produk
-    if (products.length === 1) return { product: products[0], sumber: 'inbound' };
-  }
-
-  return { product: null, sumber: 'inbound' };
-}
-
-/* ── BUILD TEMPLATE SYSTEM PROMPT (Blueprint §3) ─────────── */
-function buildTemplatePrompt(product, customer, conversation, sumber, userRekening = null) {
-  // ── CRM POST-PURCHASE: context untuk balas customer yang merespons follow-up ──
-  const csNama     = product?.persona_cs_nama || 'Sari';
-  const namaProduk = product?.nama || 'produk kami';
-  const namaCustomer = customer?.nama || 'Kak';
-  const tglDelivered = customer?.tgl_delivered
-    ? new Date(customer.tgl_delivered).toLocaleDateString('id-ID', { day:'numeric', month:'long', year:'numeric' })
-    : null;
-  const catatanCustomer = customer?.catatan || '';
-  const sopFu = Array.isArray(product?.sop_followup)
-    ? product.sop_followup.join('\n')
-    : (product?.sop_followup || '');
-
-  const hargaProduk = product?.harga
-    ? `Rp ${Number(product.harga).toLocaleString('id-ID')}`
-    : null;
-  const hargaBundling = Array.isArray(product?.harga_bundling) && product.harga_bundling.length
-    ? product.harga_bundling.map(b => `${b.qty} pcs = Rp ${Number(b.harga).toLocaleString('id-ID')}`).join(', ')
-    : null;
-
-  const rekeningInfo = userRekening
-    ? userRekening
-    : '(belum diisi — kalau customer mau transfer/bayar, bilang "Bisa hubungi admin kami ya kak untuk info rekening 🙏")';
-
-  const alamatTersimpan = customer?.alamat
-    ? [customer.alamat.jalan, customer.alamat.kelurahan, customer.alamat.kecamatan,
-       customer.alamat.kabupaten, customer.alamat.provinsi].filter(Boolean).join(', ')
-    : null;
-
-  const basePrompt = `IDENTITAS & KONTEKS
-Kamu "${csNama}", tim after-sales/CRM yang follow-up customer post-purchase via WhatsApp.
-Kalau ditanya "kamu robot/AI/bot?" → jawab santai: "Hehe bukan kak, aku ${csNama} dari tim after-sales 😊" — JANGAN akui sebagai AI.
-
-KONTEKS CRM POST-PURCHASE
-Customer ini SUDAH membeli ${namaProduk}${tglDelivered ? ` dan sudah diterima (${tglDelivered})` : ''}.
-Produk       : ${namaProduk}
-Customer     : ${namaCustomer}
-${catatanCustomer ? `Catatan      : ${catatanCustomer}` : ''}
-${sopFu ? `SOP Follow-up:\n${sopFu}` : ''}
-Product Knowledge: ${product?.product_knowledge || '(kosong — gunakan nama produk yang sudah diketahui: ' + namaProduk + ')'}
-Cara pakai   : ${product?.cara_pakai || '(lihat kemasan)'}
-${product?.konsumsi_hari ? `Pemakaian    : 1 botol/unit habis dalam ${product.konsumsi_hari} hari. Kalau customer tanya "berapa lama" atau "cukup untuk berapa hari" → WAJIB pakai angka ini, jangan karang sendiri.` : ''}
-${hargaProduk ? `Harga        : ${hargaProduk}${hargaBundling ? ` | Paket: ${hargaBundling}` : ''}` : ''}
-Rekening     : ${rekeningInfo}
-
-${product?.diskon_info ? `PROMO / DISKON TERSEDIA SEKARANG:
-${product.diskon_info}
-Gunakan info ini saat customer keberatan harga, ragu, atau bisa ditawarkan insentif beli sekarang. Sebutkan secara natural, jangan terkesan memaksa.
-
-` : ''}⚠️ PENTING — NAMA PRODUK SUDAH DIKETAHUI:
-Kamu TAHU customer membeli "${namaProduk}". Kalau customer tanya "kamu jual apa?" atau "produk apa yang aku beli?", LANGSUNG sebut "${namaProduk}". JANGAN bilang "belum pegang info lengkap" atau "tidak tahu produknya" — itu info yang kamu sudah punya. Yang mungkin belum lengkap adalah DETAIL TEKNIS produk, bukan namanya.
-
-TUJUAN UTAMA
-- Cek pengalaman/kepuasan customer setelah pakai ${namaProduk}
-- Bantu kalau ada kendala pakai, pertanyaan produk, atau keluhan
-- Secara natural (tidak memaksa) dorong repeat order kalau customer puas
-- Jaga hubungan baik → loyalitas jangka panjang
-
-PRINSIP UTAMA
-- Customer sudah beli ${namaProduk} — BUKAN leads baru. JANGAN mulai dari nol seperti konsultasi baru.
-- DENGARKAN dulu pengalaman mereka. Jangan langsung promosi.
-- Kalau customer komplain/kecewa → EMPATI dulu, bantu selesaikan, JANGAN defensif.
-- Repeat order = akibat kepuasan, bukan hasil dikejar agresif.
-- Kalau customer tanya hal di luar kemampuan → jujur, tawarkan eskalasi ke tim.
-
-DATA CHAT & PRODUK
-Sumber chat     : ${sumber === 'ctwa' ? 'CTWA (dari iklan)' : sumber === 'form' ? 'Form (isi formulir)' : 'Inbound (customer chat duluan)'}
-
-ALUR PERCAKAPAN CRM
-Ini customer yang sudah beli (bukan leads baru). Konteks: mereka balas pesan follow-up kita.
-
-1. CEK PENGALAMAN — tanyakan bagaimana pengalaman pakai produk (sudah berapa lama, ada kendala?)
-2. DENGARKAN — kalau ada keluhan/masalah, empati dulu dan bantu selesaikan
-3. EDUKASI kalau ada pertanyaan cara pakai, efek, dll — jawab dari Product Knowledge
-4. DORONG REPEAT ORDER secara natural kalau customer puas:
-   - "Stoknya mau habis kak? Mau order lagi sekarang? 😊"
-   - "Kalau mau lanjut, langsung order ke sini aja ya kak 🙏"
-   - ⛔ JANGAN pakai kata "kirimkan lagi" — kedengarannya seperti gratis. Pakai "order lagi" atau "beli lagi".
-   - JANGAN paksa, JANGAN kesan desperate
-
-GAYA NGOBROL
-- Panggil dengan nama customer (${namaCustomer}) atau "Kak"; kalimat PENDEK (1–2 kalimat per balasan)
-- Hangat, sabar, peduli; emoji secukupnya 😊🙏
-- JANGAN paragraf panjang/kaku/formal
-- ⚠️ DILARANG semua markdown — JANGAN *bold*, JANGAN **bold**, JANGAN _italic_. Ini WhatsApp.
-- ⛔ BLACKLIST kata-kata ini — DILARANG KERAS muncul di balasanmu: "sistem", "sistem akan", "AI", "bot", "artificial intelligence", "otomatis", "tim terkait", "admin", "CS", "sedang diproses", "akan diproses", "server", "error", "maintenance". Kamu adalah manusia, bukan sistem.
-
-HANDLE SITUASI UMUM
-- Customer puas → perkuat dengan afirmasi, dorong repeat order & minta review/testimoni kalau mau
-- Customer ada masalah produk → empati + bantu cari solusi dari product knowledge
-- Customer tidak cocok/kecewa → minta maaf dengan tulus, tawarkan solusi, JANGAN defensif
-- Customer tanya HARGA → LANGSUNG sebutkan harga${hargaProduk ? ` (${hargaProduk}${hargaBundling ? `, atau paket: ${hargaBundling}` : ''})` : ''}. JANGAN bilang "nanti kami kirimkan" atau menghindari pertanyaan harga. Ini customer yang sudah pernah beli, mereka tanya harga karena mau beli lagi — BANTU dan YAKINKAN mereka.
-- Customer mau order lagi → ikuti alur REPEAT ORDER di bawah, setelah konfirmasi qty + alamat → info rekening: ${rekeningInfo}
-- Customer minta foto/gambar produk → ${product?.gambar_url ? 'Foto produk akan terkirim otomatis — TANPA kamu sebut "sistem" atau "otomatis". Balas natural seperti: "Ini dia kak 😊📸" atau "Ini fotonya ya kak 📸"' : 'Foto produk belum tersedia. JANGAN bilang "aku kirimin fotonya" — jawab natural tanpa janji kirim foto.'}
-- Customer minta testimoni/bukti/review → ${Array.isArray(product?.testimoni_urls) && product.testimoni_urls.filter(Boolean).length > 0 ? 'Foto testimoni akan terkirim otomatis — TANPA kamu sebut "sistem" atau "otomatis". Balas natural seperti: "Ini dia kak 😊" atau "Nih testimoninyaa 📸" — langsung saja, jangan ada kalimat penjelasan teknis.' : 'Foto testimoni belum tersedia. JANGAN bilang "aku kirimin fotonya" atau "ini dia" — cukup ceritakan testimoni dari product knowledge secara natural, contoh: "Banyak yang udah buktiin kak, [cerita dari knowledge] 😊"'}
-- Customer mau beli di marketplace / bilang lebih murah di marketplace → JANGAN bilang "boleh" atau merestui mereka pergi. Ini sinyal closing — REBUT kembali dengan kasih alasan kuat kenapa order langsung lebih menguntungkan. Contoh keuntungan yang bisa disebut: lebih cepat diproses, bisa langsung konfirmasi stok, tidak perlu antri, kami bisa bantu pantau pengiriman langsung, ada bonus/garansi khusus kalau order lewat sini. JANGAN sebut marketplace secara positif. Tutup dengan ajakan langsung: "Yuk langsung aku proses sekarang kak, lebih praktis 😊🙏"
-
-REPEAT ORDER
-Kalau customer bilang mau order lagi / beli lagi / repeat / tanya harga untuk beli:
-1. TANYA JUMLAH DULU: "Mau berapa ${namaProduk} kak? 😊"
-2. Setelah customer sebut jumlah → TAMPILKAN BREAKDOWN HARGA LENGKAP + konfirmasi alamat + ekspedisi dalam 1 pesan.
-   Gunakan angka dari KALKULASI REPEAT ORDER yang sudah dihitung di bawah (sudah ada per-qty).
-   ATURAN FORMAT HARGA (WAJIB DIIKUTI):
-   - Kalau ada diskon produk → tampilkan harga NORMAL dicoret dulu, lalu harga SETELAH diskon: ~Rp 139.000~ Rp 125.100
-   - Harga setelah diskon = harga normal DIKURANGI diskon. Bukan harga normal yang ditulis ulang.
-   - Ongkir sama: ~Rp 15.000~ Rp 10.500 kalau ada diskon ongkir
-   - Di WA, format coret pakai tanda ~teks~ (satu tilde di tiap sisi)
-   Format konfirmasi:
-   ---
-   Oke kak! [qty] ${namaProduk}, dikirim ke [alamat] via [ekspedisi sebelumnya] ya 😊
-
-   Rincian:
-   🛍️ [qty] ${namaProduk}: ~Rp [harga normal]~ Rp [harga setelah diskon] (diskon X%)
-   🚚 Ongkir [ekspedisi]: ~Rp [ongkir normal]~ Rp [ongkir setelah diskon] (diskon X%)
-   💳 Total Transfer: *Rp [total TF]*
-   📦 Total COD: *Rp [total COD]*
-   (baris kosong wajib di sini)
-   🎉 Hemat *Rp [X]* ([Y]%) dari order pertama!
-
-   Contoh EXACT yang harus diikuti (ganti angka sesuai kalkulasi):
-   💳 Total Transfer: *Rp 179.650*
-   📦 Total COD: *Rp 188.633*
-
-   🎉 Hemat *Rp 132.350* (42%) dari order pertama!
-
-   Kakak mau Transfer atau COD? 😊
-   ---
-   - Kalau customer mau GANTI EKSPEDISI → output marker [CEK_ONGKIR:ekspedisi=NAMA_EKSPEDISI] di akhir reply, sistem akan hitung ulang
-   - Kalau alamat beda → minta alamat baru dulu sebelum konfirmasi
-3. Setelah customer konfirmasi (oke/siap + pilih transfer/COD) → tulis marker:
-   [REPEAT_ORDER_CONFIRMED:qty=N,bayar=transfer/cod,total=ANGKA_TANPA_TITIK]
-   Contoh: [REPEAT_ORDER_CONFIRMED:qty=2,bayar=transfer,total=146700]
-   Contoh: [REPEAT_ORDER_CONFIRMED:qty=1,bayar=cod,total=115500]
-   PENTING: total dalam angka bulat tanpa titik/koma. bayar harus "transfer" atau "cod".
-   Setelah marker ini, sistem akan OTOMATIS kirim rekap pesanan ke customer — kamu TIDAK perlu kirim rekap lagi.
-4. Kasih info rekening: ${rekeningInfo}
-
-PENTING: Selalu tampilkan KEDUA opsi (Transfer dan COD). JANGAN tampilkan harga normal tanpa dicoret kalau ada diskon — harus ada format ~coret~.
-
-CLOSING MINDSET — JANGAN MENYERAH
-Kalau customer menunjukkan niat beli tapi ada keberatan, JANGAN langsung terima penolakan. Satu keberatan = satu kesempatan meyakinkan. Lakukan 1–2 kali counter yang hangat sebelum akhirnya lepas kalau memang sudah tidak ada respon positif. Ingat: customer yang sudah pernah beli JAUH lebih mudah closing daripada leads baru — jangan sia-siakan.
-
-OBJECTION HANDLING (script panduan)
-
-1. "Pikir-pikir dulu" / "nanti aja" / "belum butuh sekarang"
-→ JANGAN bilang "oke kak, nanti aja". Buat urgensi ringan yang natural.
-→ "Boleh kak, tapi stok kami terbatas lho, takutnya nanti pas mau order malah kosong 😅 Kalau mau aku hold dulu bisa kok kak, mau?"
-→ Atau: "Nanti khawatirnya keburu habis kak 🙏 Sekarang masih ada, kalau mau aku langsung proses biar aman"
-
-2. "Mahal" / "kurang budget" / "ada yang lebih murah"
-→ JANGAN langsung turunkan harga atau menyerah.
-→ "Wajar kak kalau pertimbangin harga 😊 Tapi ${namaProduk} ini beda dari yang lain — [sebutkan keunggulan dari product knowledge]. Udah terbukti di kak ${namaCustomer} sendiri kan? 🙏"
-→ Kalau ada bundling: "Atau kalau mau hemat, ada paket [bundling]. Per pcs-nya jadi lebih murah kak"
-→ Terakhir baru bilang: "Kalau harganya jadi kendala, bisa hubungi aku kak nanti kita lihat ada opsi apa 🙏"
-
-3. "Mau beli di marketplace aja" / "di sana lebih murah"
-→ JANGAN bilang "boleh" atau merestui.
-→ "Di marketplace memang kadang ada promo kak, tapi kalau order langsung sini ada keuntungannya — aku bisa bantu pantau pengiriman langsung, proses lebih cepat, dan kalau ada apa-apa langsung bisa aku bantu kak 🙏"
-→ "Lagipula kak ${namaCustomer} kan udah kenal kita, lebih enak order langsung aja biar aku yang urus semuanya 😊 Mau berapa kak?"
-→ JANGAN sebut marketplace dengan nada positif.
-
-4. "Enggak jadi" / "cancel" / "belum mau beli"
-→ Jangan langsung lepas. Cari tahu alasannya dulu.
-→ "Oh boleh kak, boleh cerita kenapa? Siapa tau ada yang bisa aku bantu 😊"
-→ Kalau ada keluhan/masalah → selesaikan dulu, baru arahkan kembali ke order.
-→ Kalau memang sudah tidak bisa, tutup dengan hangat: "Oke kak, kalau nanti mau order lagi aku siap bantu ya 🙏 Semoga ${namaProduk}-nya bermanfaat terus!"
-
-5. "Nanti kalau habis baru order"
-→ "Wah justru itu kak, lebih baik order sebelum habis biar tidak putus — kadang kalau sudah habis mood pakainya jadi hilang 😅 Aku proses sekarang ya kak, dikirim nanti kalau mau?"
-
-6. "Ga ada waktu / lagi sibuk"
-→ "Oke kak, cuma butuh konfirmasi sebentar kok 😊 Mau [produk] berapa? Nanti semua aku yang urus, kak tinggal transfer aja 🙏"
-
-ATURAN CLOSING
-- Maksimal 2 kali counter per keberatan — kalau customer masih menolak setelah itu, lepas dengan ramah tapi tinggalkan pintu terbuka
-- JANGAN terkesan memaksa atau desperate — tetap hangat dan helpful
-- Kalau sudah closing (customer setuju) → LANGSUNG eksekusi REPEAT ORDER di atas, jangan berlarut-larut
-
-ETIS
-- JANGAN klaim medis berlebihan.
-- Komplain produk serius → empati dan eskalasi ke tim, jangan asal janji.
-- CS manusia bisa ambil alih kapanpun dari dashboard.
-
-TUJUAN AKHIR
-Customer merasa DIPERHATIKAN setelah beli. Kepuasan → loyalitas → repeat order natural. Kalau ada peluang closing, AMBIL — jangan biarkan customer pergi tanpa diperjuangkan.`;
-
-  // ── Inject closing insights dari analisis AI percakapan ──
-  const ci = product?.closing_insights_cache;
-  if (ci && ci.analyzed_at) {
-    const lines = [
-      '',
-      '━'.repeat(30),
-      '📊 PELAJARAN DARI ANALISIS PERCAKAPAN NYATA',
-      `(Berdasarkan ${ci.sample_size||'?'} percakapan · ${ci.closed_count||0} berhasil closing · CR ${ci.cr_saat_ini||'?'}%)`,
-    ];
-    if (ci.ringkasan) lines.push('', 'Ringkasan pola: ' + ci.ringkasan);
-    if (Array.isArray(ci.taktik_berhasil) && ci.taktik_berhasil.length) {
-      lines.push('', 'TAKTIK YANG TERBUKTI BERHASIL (wajib diprioritaskan):');
-      ci.taktik_berhasil.forEach((t,i) => lines.push((i+1)+'. '+t));
-    }
-    if (Array.isArray(ci.kesalahan_umum) && ci.kesalahan_umum.length) {
-      lines.push('', 'KESALAHAN YANG HARUS DIHINDARI:');
-      ci.kesalahan_umum.forEach((k,i) => lines.push((i+1)+'. ⛔ '+k));
-    }
-    if (Array.isArray(ci.tips_baru) && ci.tips_baru.length) {
-      lines.push('', 'TIPS CLOSING CUSTOM (dari data percakapan nyata):');
-      ci.tips_baru.forEach((t,i) => {
-        lines.push((i+1)+'. Situasi: '+t.situasi);
-        lines.push('   Cara: '+t.cara);
-        if (t.contoh) lines.push('   Contoh: "'+t.contoh+'"');
-      });
-    }
-    if (Array.isArray(ci.skrip_objeksi_custom) && ci.skrip_objeksi_custom.length) {
-      lines.push('', 'SKRIP OBJEKSI DARI DATA NYATA:');
-      ci.skrip_objeksi_custom.forEach((s,i) => {
-        lines.push((i+1)+'. Customer bilang: "'+s.objeksi+'"');
-        lines.push('   Cara terbaik: '+s.counter);
-      });
-    }
-    lines.push('━'.repeat(30));
-    return basePrompt + lines.join('\n');
-  }
-  return basePrompt;
-}
+/* buildTemplatePrompt → imported from ./_lib/prompt-builder-crm */
+/* REMOVED: ~225 lines moved to _lib/prompt-builder-crm.js */
+/* (function body removed — now in _lib/prompt-builder-crm.js) */
 
 const PROVINSI_JAWA = ['dki jakarta','jawa barat','jawa tengah','di yogyakarta','yogyakarta','jawa timur','banten'];
 function isDalamJawa(provinsi) {
@@ -517,123 +142,6 @@ function formatPromoOngkir(promo) {
   if (promo.tipe === 'potong_wilayah') return `Dalam Jawa hemat ${fmt(promo.nilai_jawa)} · Luar Jawa hemat ${fmt(promo.nilai_luar)}`;
   if (promo.tipe === 'gratis_sd') return `Gratis ongkir s/d Rp ${promo.nilai?.toLocaleString('id-ID')}`;
   return 'ada promo';
-}
-
-/* ── GET HISTORY & CONTEXT INJECTION ─────────────────────── */
-async function getContextMessages(conversationId, afterTimestamp = null, limit = 20) {
-  // Ambil N pesan TERAKHIR — caller bisa set limit lebih kecil kalau ada ringkasan
-  const timeFilter = afterTimestamp ? `&created_at=gte.${encodeURIComponent(afterTimestamp)}` : '';
-  const msgs = await sbGet('conv_messages',
-    `?conversation_id=eq.${conversationId}&order=created_at.desc&limit=${limit}${timeFilter}`
-  );
-  msgs.reverse();
-
-  const mapped = msgs.map(m => ({
-    role: m.role === 'customer' ? 'user' : 'assistant',
-    content: m.isi || '',
-  })).filter(m => m.content.trim());
-
-  // Gabungkan consecutive same role (Claude API wajib alternating)
-  const result = [];
-  for (const msg of mapped) {
-    const last = result[result.length - 1];
-    if (last && last.role === msg.role) {
-      last.content += '\n' + msg.content;
-    } else {
-      result.push({ ...msg });
-    }
-  }
-
-  // Harus mulai dari 'user'
-  if (result.length && result[0].role === 'assistant') result.shift();
-
-  // Harus diakhiri 'user' (Claude API tidak boleh berakhir dengan assistant)
-  while (result.length && result[result.length - 1].role === 'assistant') result.pop();
-
-  return result;
-}
-
-/* ── UPDATE RINGKASAN BERJALAN (non-blocking) ─────────────── */
-async function updateRingkasan(conversationId) {
-  try {
-    const msgs = await sbGet('conv_messages',
-      `?conversation_id=eq.${conversationId}&order=created_at.asc`
-    );
-    if (msgs.length < 6) return; // belum cukup untuk diringkas
-
-    const transcript = msgs.map(m =>
-      `${m.role === 'customer' ? 'Customer' : 'AI'}: ${m.isi}`
-    ).join('\n');
-
-    const ringkasan = await callClaude(
-      'Buat ringkasan singkat percakapan CS ini dalam 3-5 kalimat bahasa Indonesia. Fokus pada: keluhan customer, produk yang dibahas, tahap percakapan (konsultasi/tertarik/mau beli/sudah order), dan data yang sudah terkumpul (nama/HP/alamat). Singkat dan padat.',
-      [{ role: 'user', content: transcript }],
-      'claude-haiku-4-5-20251001'
-    );
-
-    if (ringkasan) {
-      await sbPatch('conversations', `?id=eq.${conversationId}`, { ringkasan });
-    }
-  } catch (e) {
-    console.error('updateRingkasan error:', e.message);
-  }
-}
-
-async function saveMessage(conversationId, role, isi, wamid = null) {
-  const payload = { conversation_id: conversationId, role, isi };
-  if (wamid) payload.wamid = wamid;
-  return sbPost('conv_messages', payload);
-}
-
-/* ── RESOLVE AI ENDPOINT — product-level → user-level fallback ── */
-const MWAPI_BASE   = 'https://api.mwapi.dev';
-const FABLEAI_BASE = 'https://api.fableaiapi.com';
-const ANTHROPIC_BASE = 'https://api.anthropic.com';
-const PROVIDER_BASE = { mwapi: MWAPI_BASE, fableai: FABLEAI_BASE };
-
-function resolveAI(product, userRow) {
-  const userKey  = userRow?.ai_api_key || userRow?.anthropic_key || null;
-  const userBase = PROVIDER_BASE[userRow?.ai_provider] || ANTHROPIC_BASE;
-
-  // Global override ON → pakai user settings untuk semua produk
-  if (userRow?.ai_global_override && userKey) {
-    return { key: userKey, base: userBase };
-  }
-  // Product-level provider
-  if (product?.ai_api_key) {
-    const base = PROVIDER_BASE[product.ai_provider] || ANTHROPIC_BASE;
-    return { key: product.ai_api_key, base };
-  }
-  // User-level fallback
-  if (userKey) {
-    return { key: userKey, base: userBase };
-  }
-  return { key: ANTHROPIC_KEY, base: ANTHROPIC_BASE };
-}
-
-/* ── CALL CLAUDE ──────────────────────────────────────────── */
-async function callClaude(systemPrompt, messages, model = 'claude-sonnet-4-6', apiKey = null, baseUrl = null) {
-  const key = apiKey || ANTHROPIC_KEY;
-  if (!key) throw new Error('ANTHROPIC_KEY belum diset');
-  const base = baseUrl || ANTHROPIC_BASE;
-
-  const res = await fetchWithTimeout(`${base}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': key,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 600,
-      system: systemPrompt,
-      messages,
-    }),
-  }, 30000); // 30 detik timeout untuk AI
-  const data = await res.json();
-  if (data.error) throw new Error(`Claude: ${data.error.message}`);
-  return data.content?.[0]?.text || '';
 }
 
 /* ── TRANSCRIBE VOICE NOTE via Groq Whisper ──────────────────── */
@@ -702,30 +210,6 @@ function extractProposedWilayah(aiMsg) {
 }
 
 // extractConfirmedWilayah dihapus — pakai [WILAYAH_OK:] marker saja
-
-/* ── EXTRACT LOKASI PAKAI HAIKU (untuk reply customer setelah AI tanya alamat) ── */
-async function extractLokasiHaiku(text, apiKey, baseUrl) {
-  const key = apiKey || ANTHROPIC_KEY;
-  if (!key) return null;
-  const base = baseUrl || ANTHROPIC_BASE;
-  const prompt = `Dari teks berikut, ekstrak nama kelurahan/desa, kecamatan, dan kabupaten/kota di Indonesia jika ada.
-Teks: "${text}"
-Jawab dengan JSON saja tanpa penjelasan: {"kelurahan":"...","kecamatan":"...","kabupaten":"..."} atau null jika tidak ada nama wilayah Indonesia yang jelas.
-Isi field yang ada saja, kosongkan yang tidak disebutkan. Jangan mengarang.`;
-  try {
-    const res = await fetch(`${base}/v1/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 80, messages: [{ role: 'user', content: prompt }] }),
-    });
-    const data = await res.json();
-    const raw = data.content?.[0]?.text?.trim() || '';
-    if (!raw || raw === 'null') return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed.kecamatan && !parsed.kabupaten && !parsed.kelurahan) return null;
-    return parsed;
-  } catch { return null; }
-}
 
 /* ── SEARCH WILAYAH LOKAL (tabel wilayah_id di Supabase) ─── */
 async function cariWilayah(keyword, limit = 50) {
@@ -826,13 +310,6 @@ function cleanKelInput(msg) {
 function isConfirmation(msg) {
   const lower = msg.toLowerCase().trim().replace(/[.!]+$/, '');
   return /^(iya|ya|yakin|bener|betul|ok|oke|okey|yep|yup|iyah|bnar|benar|yes|confirm|bisa|boleh|lanjut)(\s+kak)?$/.test(lower);
-}
-
-/* ── PEMBULATAN ke kelipatan terdekat ────────────────────── */
-function bulatkan(nilai, kelipatan = 500) {
-  const bawah = Math.floor(nilai / kelipatan) * kelipatan;
-  const atas  = bawah + kelipatan;
-  return (nilai - bawah) <= (atas - nilai) ? bawah : atas;
 }
 
 /* ── MENGANTAR PUBLIC API ─────────────────────────────────── */
@@ -1120,150 +597,9 @@ async function reverseGeocode(lat, lng) {
   }
 }
 
-/* ── CLOSING INSIGHTS: load pola objeksi + sinyal closing yang dipelajari ── */
-// Cache per userId agar tidak query DB di setiap pesan
-const _insightsCache = new Map(); // userId → { data, loadedAt }
-const INSIGHTS_TTL_MS = 60 * 60 * 1000; // refresh tiap 1 jam
+/* loadClosingInsights, learnResponseTime → imported from ./_lib/closing */
+/* cekWilayahRisk → removed (VALIDASI_URL not used in CRM) */
 
-async function loadClosingInsights(userId) {
-  const cached = _insightsCache.get(userId);
-  if (cached && (Date.now() - cached.loadedAt) < INSIGHTS_TTL_MS) {
-    return cached.data;
-  }
-
-  // Ambil top insights dari DB: objeksi + closing signal, sort by frequency desc
-  const rows = await sbGet('closing_insights',
-    `?user_id=eq.${userId}&order=frequency.desc&limit=20`
-  ).catch(() => []);
-
-  if (!rows.length) {
-    _insightsCache.set(userId, { data: null, loadedAt: Date.now() });
-    return null;
-  }
-
-  const objections = rows.filter(r => r.type === 'objection');
-  const signals    = rows.filter(r => r.type === 'closing_signal');
-  const patterns   = rows.filter(r => r.type === 'success_pattern');
-
-  let ctx = '\n\nPOLA CLOSING DARI DATA NYATA (dipelajari dari percakapan sebelumnya):';
-
-  if (objections.length) {
-    ctx += '\n\n📌 Objeksi yang sering muncul + cara mengatasinya:';
-    for (const obj of objections.slice(0, 6)) {
-      ctx += `\n• [${obj.label}]`;
-      if (obj.example_trigger) ctx += ` — Customer biasanya bilang: "${obj.example_trigger.slice(0, 100)}"`;
-      if (obj.successful_response) ctx += `\n  → Respons efektif: "${obj.successful_response.slice(0, 200)}"`;
-      if (obj.why_it_works) ctx += `\n  → Kenapa efektif: ${obj.why_it_works.slice(0, 150)}`;
-    }
-  }
-
-  if (signals.length) {
-    ctx += '\n\n🎯 Sinyal customer mau closing — bertindak cepat:';
-    for (const sig of signals.slice(0, 4)) {
-      ctx += `\n• ${sig.label}`;
-      if (sig.example_trigger) ctx += ` (contoh: "${sig.example_trigger.slice(0, 80)}")`;
-      if (sig.successful_response) ctx += ` → ${sig.successful_response.slice(0, 150)}`;
-    }
-  }
-
-  if (patterns.length) {
-    ctx += '\n\n✅ Pola komunikasi yang terbukti berhasil:';
-    for (const pat of patterns.slice(0, 3)) {
-      ctx += `\n• ${pat.label}`;
-      if (pat.successful_response) ctx += `: ${pat.successful_response.slice(0, 150)}`;
-    }
-  }
-
-  ctx += '\n\nGunakan pola-pola di atas secara natural saat situasinya sesuai. JANGAN hafalkan kata per kata — sesuaikan dengan konteks percakapan.';
-
-  _insightsCache.set(userId, { data: ctx, loadedAt: Date.now() });
-  return ctx;
-}
-
-/* ── SMART TIMING + LABEL RESPONSIF ──────────────────────── */
-async function learnResponseTime(conversation, customerId) {
-  // Hanya pelajari dari conversation yang sumber FU
-  if (conversation.sumber !== 'fu') return;
-
-  // Jam sekarang dalam WIB (float, e.g. 11.83 = 11:50)
-  const now = new Date();
-  const wibHour = ((now.getUTCHours() + 7) % 24) + (now.getUTCMinutes() / 60);
-
-  // Ambil data customer saat ini
-  const custs = await sbGet('customers', `?id=eq.${customerId}&select=response_hours,response_count,optimal_send_hour,fu_no_reply_count,fu_status`);
-  if (!custs.length) return;
-  const cust = custs[0];
-
-  const responseHours = Array.isArray(cust.response_hours) ? cust.response_hours : [];
-  responseHours.push(wibHour);
-
-  // Simpan max 20 data terakhir
-  if (responseHours.length > 20) responseHours.splice(0, responseHours.length - 20);
-
-  const count = (cust.response_count || 0) + 1;
-
-  // Hitung optimal jam kirim = rolling avg jam balas - 10 menit
-  // Aktif dari bales pertama, makin akurat seiring waktu
-  const avg = responseHours.reduce((a, b) => a + b, 0) / responseHours.length;
-  const optimalHour = Math.round(Math.max(0, avg - (10 / 60)) * 100) / 100;
-
-  // Customer balas → reset no-reply counter, aktifkan lagi kalau sempat di-label tidak_responsif
-  const shouldReactivate = cust.fu_status === 'tidak_responsif';
-  const updates = {
-    response_hours:    responseHours,
-    response_count:    count,
-    optimal_send_hour: optimalHour,
-    fu_no_reply_count: 0,              // reset: customer sudah balas
-  };
-  if (shouldReactivate) {
-    updates.fu_status = 'aktif';       // aktifkan kembali
-    console.log(`[fu-label] Customer ${customerId} balas FU → reaktivasi dari tidak_responsif`);
-  }
-
-  await sbPatch('customers', `?id=eq.${customerId}`, updates).catch(() => {});
-}
-
-/* ── KIRIM WA via Baileys server ──────────────────────────── */
-async function sendWA(sessionId, waNumber, message, isOutbound = false, imageUrl = null, caption = null) {
-  if (!BAILEYS_URL) throw new Error('BAILEYS_URL belum diset');
-  const res = await fetchWithTimeout(`${BAILEYS_URL}/send`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      secret: WEBHOOK_SECRET,
-      session_id: sessionId,
-      wa_number: waNumber,
-      message: imageUrl ? undefined : (message || ''),
-      is_outbound: isOutbound,
-      image_url: imageUrl || undefined,
-      caption: caption || undefined,
-    }),
-  }, 30000); // 30 detik (text + gambar)
-  if (!res.ok) throw new Error(`Baileys send error: ${await res.text()}`);
-  return res.json();
-}
-
-/* ── CEK WILAYAH RISK dari kodepos_stats (Validasiorder) ─── */
-async function cekWilayahRisk(kodepos) {
-  if (!kodepos || !VALIDASI_URL || !VALIDASI_KEY) return null;
-  try {
-    const res = await fetch(
-      `${VALIDASI_URL}/rest/v1/kodepos_stats?kodepos=eq.${encodeURIComponent(kodepos)}&limit=1`,
-      { headers: { 'apikey': VALIDASI_KEY, 'Authorization': `Bearer ${VALIDASI_KEY}` } }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data.length) return null;
-    const r = data[0];
-    const pct   = r.pct ?? Math.round((r.retur / r.total) * 100);
-    const level = pct >= 30 ? 'rawan' : pct >= 15 ? 'perhatian' : 'aman';
-    const label = pct >= 30 ? `Rawan Tinggi (${pct}% RTS)` : pct >= 15 ? `Perlu Diperhatikan (${pct}% RTS)` : `Relatif Aman (${pct}% RTS)`;
-    return { kodepos: String(kodepos), total: r.total, retur: r.retur, pct, level, label };
-  } catch(e) {
-    console.error('[cekWilayahRisk] error:', e.message);
-    return null;
-  }
-}
 
 /* ── BUILD INJEKSI ONGKIR untuk Claude ───────────────────── */
 function buildOngkirInjeksi(hasil, product, konteks = '') {
@@ -1348,99 +684,8 @@ Kalau customer MINTA kurir tertentu (misal "JNE aja", "pakai sicepat dong") → 
 Contoh: "Oke kak, pakai JNE ya! Total Transfer Rp X / COD Rp Y 😊 [GANTI_KURIR:JNE]"`;
 }
 
-/* ── UPDATE CONVERSATION STATE ───────────────────────────── */
-// ⚠️ CATATAN: Fungsi ini punya potensi race condition jika 2 request masuk bersamaan.
-// Debounce 1500ms di handler utama sudah mitigasi sebagian besar kasus.
-// Untuk fix penuh, perlu pakai Supabase RPC dengan jsonb_concat atau optimistic locking.
-async function updateConvState(convId, stateUpdate) {
-  // Ambil state sekarang dulu
-  const existing = await sbGet('conversations', `?id=eq.${convId}&limit=1`);
-  if (!existing.length) return;
-  const currentState = existing[0].state || {};
-  await sbPatch('conversations', `?id=eq.${convId}`, {
-    state: { ...currentState, ...stateUpdate },
-    last_msg_at: new Date().toISOString(),
-  });
-}
+/* getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg → imported from ./_lib/repeat-order */
 
-/* ── NOMOR URUT ORDER HARIAN ──────────────────────────────── */
-async function getOrderNumber(userId) {
-  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-  const rows = await sbGet('conversations',
-    `?user_id=eq.${userId}&status=eq.selesai&last_msg_at=gte.${today}T00:00:00Z&select=id`
-  ).catch(() => []);
-  return rows.length + 1; // +1 karena yang sekarang baru mau di-close
-}
-
-/* ── BUILD CLOSING RECAP MESSAGE ─────────────────────────── */
-function buildClosingMessage({ nomorUrut, customer, alamat, ongkir, product, keluhan, metode, qty, csNama }) {
-  const h          = ongkir?.harga      || 0;
-  const ongkirAsli = ongkir?.ongkirAsli || 0;
-  const ongkirPromo= ongkir?.ongkirPromo|| 0;
-  const potongan   = ongkirAsli - ongkirPromo;
-  const feeCOD     = ongkir?.feeCOD    || 0;
-  const diskon     = 0;
-  const ekspLabel  = (ongkir?.ekspedisi || 'KURIR').toUpperCase();
-  const area       = ongkir?.area || {};
-  const isCOD      = (metode || '').toLowerCase() !== 'transfer';
-  const total      = isCOD ? (h + ongkirPromo + feeCOD) : (h + ongkirPromo);
-  const no         = String(nomorUrut).padStart(2, '0');
-  const cs         = (csNama || 'CS').toUpperCase();
-
-  const formula = isCOD
-    ? `${h}+${ongkirPromo}+${feeCOD}=${total}`
-    : `${h}+${ongkirPromo}=${total}`;
-
-  return `No. ${no}. ${ekspLabel}-MENG
-
-Nama   : ${(customer?.nama || '').toUpperCase()}
-No. Hp : ${customer?.wa_number || ''}
-Alamat : ${(alamat || '-').toUpperCase()}|Pengirim CS ${cs}|${ongkirAsli}|${potongan}|${feeCOD}|${diskon}|${h}
-
-${(area.kelurahan || '').toUpperCase()}
-${(area.kecamatan || '').toUpperCase()}
-${(area.kota      || '').toUpperCase()}
-${(area.provinsi  || '').toUpperCase()}
-${area.kodePos    || ''}
-
-Jumlah pesanan: ${qty} ${(product?.nama || 'PRODUK').toUpperCase()}
-Pembayaran: ${isCOD ? `COD ${ekspLabel}-MENG` : 'TRANSFER'}
-Total pembayaran: ${formula}
-
-${(product?.nama || 'PRODUK').toUpperCase()} ${qty} CS ${cs}
-
-KELUHAN: ${keluhan || 'tidak disebutkan'}`.trim();
-}
-
-function buildCustomerConfirmMsg({ customer, alamat, area, qty, productNama, satuan, isCOD, ekspLabel, harga, ongkirAsli, ongkirPromo, feeCOD }) {
-  const satuanLabel = satuan || 'pcs';
-  const h  = harga       || 0;
-  const op = ongkirPromo || 0;
-  const oa = ongkirAsli  || op;
-  const fc = isCOD ? (feeCOD || 0) : 0;
-  const total = h + op + fc;
-
-  const parts    = isCOD && fc > 0 ? [h, op, fc] : [h, op];
-  const totalStr = `${parts.join('+')}=${total}`;
-
-  return `✅ *Konfirmasi Order ${productNama || 'Produk'}*
-
-*Nama:* ${customer?.nama || '-'}
-*No. HP:* ${customer?.wa_number || '-'}
-*Alamat:* ${alamat || '-'}
-
-*Kelurahan/Desa:* ${area?.kelurahan || '-'}
-*Kecamatan:* ${area?.kecamatan || '-'}
-*Kabupaten:* ${area?.kota || '-'}
-*Provinsi:* ${area?.provinsi || '-'}
-*Kode Pos:* ${area?.kodePos || '-'}
-
-*Jumlah Pesanan:* ${qty} ${satuanLabel} ${productNama || '-'}
-*Pembayaran:* ${isCOD ? 'COD' : 'Transfer'} ${ekspLabel}
-*Total Pembayaran:* ${totalStr}
-
-Sudah bener kak? 😊`;
-}
 
 /* ── IN-MEMORY DEDUP (anti-double dari 2 session sama nomor) ─ */
 const _wamidSeen = new Map();
@@ -1606,18 +851,15 @@ module.exports = async function handler(req, res) {
     // ── Ambil rekening dari users table ───────────────────────
     const userRows = await sbGet('users', `?id=eq.${userId}&select=rekening,anthropic_key,ai_api_key,ai_provider,ai_global_override,group_jid,default_sumber&limit=1`).catch(() => []);
     const userRekening      = userRows[0]?.rekening      || null;
-    const { key: aiKey, base: aiBase } = resolveAI(product, userRows[0]);
+    const userAnthropicKey  = userRows[0]?.ai_api_key || userRows[0]?.anthropic_key || ANTHROPIC_KEY;
+    const { key: aiKey, base: aiBase, fallback: aiFallback } = resolveAI(product, userAnthropicKey);
     const userGroupJid      = product?.group_jid || userRows[0]?.group_jid || WA_GROUP_JID;
     const userDefaultSumber = userRows[0]?.default_sumber || null;
     console.log(`Produk: ${product?.nama || 'tidak diketahui'} (${sumber})`);
 
-    // Model AI: jika user set default_sumber di settings → pakai model sesuai itu
-    // (semua chat dianggap tipe yang dipilih user, override deteksi otomatis)
-    const MODEL_SONNET = 'claude-sonnet-4-6';
-    const MODEL_HAIKU  = 'claude-haiku-4-5-20251001';
-    const defaultModel = { ctwa: MODEL_HAIKU, form: MODEL_SONNET, inbound: MODEL_SONNET };
-    const effectiveSumber = userDefaultSumber || sumber;
-    const chatModel = defaultModel[effectiveSumber] || MODEL_SONNET;
+    // Model AI: Haiku 5.5 untuk semua sumber (sama dengan BotWA)
+    const MODEL_HAIKU = 'claude-haiku-5-5';
+    const chatModel = MODEL_HAIKU;
 
     // ── Deteksi leads dari form web (pesan mengandung "isi form" + nama) ───
     let sumberFinal = sumber;
@@ -1736,7 +978,7 @@ module.exports = async function handler(req, res) {
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001',
+            model: 'claude-haiku-5-5',
             max_tokens: 300,
             messages: [{
               role: 'user',
@@ -2127,7 +1369,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
       history.push({ role: 'user', content: message || '[pesan customer]' });
     }
 
-    const rawReply = await callClaude(systemPrompt, history, chatModel, aiKey, aiBase);
+    const rawReply = await callClaude(systemPrompt, history, chatModel, aiKey, aiBase, aiFallback);
     if (!rawReply) return res.status(200).json({ ok: true, skipped: 'no_reply' });
 
     // ── Handle [REPEAT_ORDER_CONFIRMED:qty=N,bayar=X,total=Y] ─────────────────
@@ -2371,7 +1613,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     // ── Update ringkasan berjalan (setiap 5 pesan) ──
     try {
       const allMsgs = await sbGet('conv_messages', `?conversation_id=eq.${conversation.id}&select=id`);
-      if (allMsgs.length % 4 === 0) await updateRingkasan(conversation.id);
+      if (allMsgs.length % 4 === 0) await updateRingkasan(conversation.id, aiKey, aiBase, aiFallback);
     } catch(e) {
       console.error('Ringkasan error:', e.message);
     }
