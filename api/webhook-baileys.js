@@ -12,7 +12,7 @@ const { buildTemplatePrompt }   = require('./_lib/prompt-builder-crm');
 const { detectCloseIntent, detectObjeksi, loadClosingInsights, learnResponseTime } = require('./_lib/closing');
 const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require('./_lib/repeat-order');
 const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
-const { detectReaksiBerat, klasifikasiReaksi, buildJedaPrompt, jedaAktif, parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
+const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -1340,17 +1340,6 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
       systemPrompt += `\n\nKONTEKS PERCAKAPAN SEBELUMNYA (ringkasan otomatis)\n${conversation.ringkasan}\n\nLanjutkan percakapan dari konteks ini. Jangan ulangi salam dari awal.`;
     }
 
-    // ── Jeda penawaran: customer pernah lapor reaksi badan serius (bisa tercatat di conversation lain) ──
-    let jedaState = jedaAktif(convState) ? convState : null;
-    if (!jedaState && customer?.id) {
-      const nowIso = new Date().toISOString();
-      const jr = await sbGet('conversations',
-        `?customer_id=eq.${customer.id}&state->>jeda_jual_sampai=gt.${encodeURIComponent(nowIso)}&select=id,state&limit=1`
-      ).catch(() => []);
-      if (jr[0]?.state && jedaAktif(jr[0].state)) jedaState = jr[0].state;
-    }
-    if (jedaState) systemPrompt += buildJedaPrompt(jedaState);
-
     // ── Inject closing insights (pola objeksi + sinyal closing yang dipelajari) ──
     {
       const closingCtx = await loadClosingInsights(userId).catch(() => null);
@@ -1381,61 +1370,21 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
       history.push({ role: 'user', content: message || '[pesan customer]' });
     }
 
-    // ── Reaksi badan serius? Cek pakai AI dengan konteks keluhan awal + riwayat chat ──
-    // Saringan kata kunci cuma menentukan perlu dicek atau tidak. Keluhan awal / jawaban soal
-    // perkembangan tidak dihitung. Ragu → dianggap komplain biasa, tidak dijeda.
-    let reaksiBerat = false;
-    if (detectReaksiBerat(message)) {
-      const cls = await klasifikasiReaksi({
-        message,
-        keluhanAwal: latestOrder?.keluhan || null,
-        catatan:     customer?.catatan || null,
-        history,
-        namaProduk:  product?.nama,
-      }, async (prompt) => {
-        const h = await panggilAI({
-          key: aiKey, base: aiBase, fallback: aiFallback, label: 'klasifikasiReaksi', timeoutMs: 10000,
-          body: { model: 'claude-haiku-5-5', max_tokens: 200, messages: [{ role: 'user', content: prompt }] },
-        });
-        return teksPertama(h?.data);
-      });
-      reaksiBerat = cls.serius_baru;
-      console.log(`[komplain] cek reaksi: serius_baru=${cls.serius_baru} (${cls.alasan})`);
-      systemPrompt += reaksiBerat
-        ? `\n\n[SISTEM] Reaksi serius BARU setelah pakai ${product?.nama || 'produk'} terkonfirmasi. Ikuti poin 5 (TANDA SERIUS) di balasan ini.`
-        : `\n\n[SISTEM] Gejala di pesan terakhir BUKAN efek samping baru (kemungkinan keluhan awal / perkembangan). Tangani sebagai perkembangan biasa, JANGAN suruh berhenti pakai.`;
-    }
-
     const rawReply = await callClaude(systemPrompt, history, chatModel, aiKey, aiBase, aiFallback);
     if (!rawReply) return res.status(200).json({ ok: true, skipped: 'no_reply' });
 
-    // ── Komplain: catat masalah paket / jeda penawaran kalau ada reaksi serius ──
-    // Tidak ada yang dioper ke orang, follow-up tetap jalan (kecuali jeda reaksi serius).
+    // ── Komplain: catat masalah paket (rusak/kurang/salah kirim/telat) untuk tim ──
+    // Tidak ada yang dioper ke orang dan follow-up tetap jalan.
     try {
       const km = parseKomplainMarkers(rawReply);
-      const upd = stateUpdateFromMarkers(km, convState, message, reaksiBerat);
-      const stopClosing = upd.__stop_closing;
-      delete upd.__stop_closing;
+      const upd = stateUpdateFromMarkers(km, convState);
       if (Object.keys(upd).length) {
         await updateConvState(conversation.id, upd);
         Object.assign(convState, upd);
-        if (km.kasus.length) console.log(`[komplain] kasus dicatat conv=${conversation.id}: ${km.kasus.map(k => k.tipe).join(',')}`);
-        if (reaksiBerat) console.log(`[komplain] reaksi serius → jeda penawaran customer=${customer?.id}`);
-      }
-      if (stopClosing) {
-        await sbPatch('conversations', `?id=eq.${conversation.id}`, { close_intent_at: null, close_fu_count: 0 }).catch(() => {});
-      }
-      // Pulih → cabut jeda di conversation lain milik customer yang sama
-      if (km.reaksiPulih && customer?.id) {
-        const others = await sbGet('conversations',
-          `?customer_id=eq.${customer.id}&id=neq.${conversation.id}&state->>jeda_jual_sampai=not.is.null&select=id`
-        ).catch(() => []);
-        for (const o of others) {
-          await updateConvState(o.id, { jeda_jual_sampai: null, jeda_jual_pulih_at: new Date().toISOString() }).catch(() => {});
-        }
+        console.log(`[komplain] kasus dicatat conv=${conversation.id}: ${km.kasus.map(k => k.tipe).join(',')}`);
       }
     } catch (e) {
-      console.error('[komplain] gagal simpan marker:', e.message);
+      console.error('[komplain] gagal simpan kasus:', e.message);
     }
 
     // ── Handle [REPEAT_ORDER_CONFIRMED:qty=N,bayar=X,total=Y] ─────────────────

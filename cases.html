@@ -114,7 +114,6 @@ tbody tr:hover{background:rgba(59,130,246,.03)}
 .bdg-aktif{background:rgba(34,197,94,.1);color:#22c55e;border:1px solid rgba(34,197,94,.2)}
 .bdg-proses{background:rgba(59,130,246,.1);color:#3b82f6;border:1px solid rgba(59,130,246,.2)}
 .bdg-kasus{background:rgba(239,68,68,.1);color:#ef4444;border:1px solid rgba(239,68,68,.25);margin-left:4px}
-.bdg-jeda{background:rgba(168,85,247,.1);color:#a855f7;border:1px solid rgba(168,85,247,.25);margin-left:4px}
 .kasus-note{font-size:11px;color:var(--text-2);margin-top:3px;max-width:320px}
 .btn-beres{font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#333);background:transparent;color:var(--text-2);cursor:pointer;margin-right:6px}
 .bdg-lain{background:rgba(100,116,139,.08);color:var(--text-2);border:1px solid var(--border)}
@@ -411,7 +410,7 @@ function renderTable() {
     else
       badge = `<span class="bdg bdg-aktif">🟢 BARU</span>`;
 
-    // Masalah paket yang dicatat AI (rusak/kurang/salah kirim/telat) + jeda penawaran reaksi serius
+    // Masalah paket yang dicatat AI (rusak/kurang/salah kirim/telat)
     const st = c.state || {};
     const kasusList = Array.isArray(st.kasus) ? st.kasus : [];
     const kasusAkhir = kasusList[kasusList.length - 1];
@@ -419,9 +418,6 @@ function renderTable() {
     if (st.kasus_terbuka && kasusAkhir) {
       badge += `<span class="bdg bdg-kasus">📦 ${escH(KASUS_LABEL[kasusAkhir.tipe] || 'Masalah paket')}</span>`;
       if (kasusAkhir.catatan) kasusNote = `<div class="kasus-note">${escH(kasusAkhir.catatan)}</div>`;
-    }
-    if (st.jeda_jual_sampai && new Date(st.jeda_jual_sampai) > new Date()) {
-      badge += `<span class="bdg bdg-jeda" title="Penawaran beli lagi dijeda sampai ${escH(fmtDate(st.jeda_jual_sampai))}">⏸ Jeda tawaran</span>`;
     }
 
     return `<tr>

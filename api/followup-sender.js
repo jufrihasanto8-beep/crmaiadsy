@@ -30,17 +30,6 @@ const DEDUP_WINDOW_DAYS         = 7;
 const DEDUP_WINDOW_REORDER_DAYS = 14;
 
 function isInfoRule(rule) { return INFO_TIPES.has(rule?.tipe); }
-
-// Customer yang melaporkan reaksi badan SERIUS (AI pasang conversations.state.jeda_jual_sampai)
-// → FU jualan/reorder & closing FU dijeda sampai tanggal itu. Pesan info pengiriman tetap jalan.
-// Komplain biasa (belum ada hasil, barang rusak, telat, keluhan ringan) TIDAK menjeda apa pun.
-async function loadJedaJual() {
-  const nowIso = new Date().toISOString();
-  const rows = await sbAll('conversations',
-    `state->>jeda_jual_sampai=gt.${encodeURIComponent(nowIso)}&select=customer_id`
-  ).catch(() => []);
-  return new Set((Array.isArray(rows) ? rows : []).map(r => r.customer_id).filter(Boolean));
-}
 function isReorderRule(rule, ruleNama) { return rule?.tipe === 'reorder' || ruleNama === 'reorder_auto'; }
 
 // dedup_key format baru: "<customer>:<rule>:<produk>:o:<order_id>" → ambil order_id-nya
@@ -353,8 +342,6 @@ module.exports = async function handler(req, res) {
       return res.json({ ...results, message: 'Tidak ada jadwal hari ini' });
     }
 
-    const jedaJual = await loadJedaJual();
-
     // Dedup: 1 customer + 1 rule_nama + produk tidak dikirim 2x dalam jendela dedup.
     // Bukan permanen lagi → siklus reorder berikutnya (order baru) tetap bisa jalan.
     const recentSent = await loadRecentSent('followup_schedule');
@@ -423,14 +410,6 @@ module.exports = async function handler(req, res) {
 
       const infoMsg    = isInfoRule(rule);
       const reorderMsg = isReorderRule(rule, s.rule_nama);
-
-      // Jeda jualan karena reaksi badan serius — pesan info pengiriman tetap dikirim
-      if (!infoMsg && jedaJual.has(s.customer_id)) {
-        await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
-        results.skipped++;
-        results.details.push({ customer: customer.nama, status: 'skipped', reason: 'jeda_reaksi' });
-        continue;
-      }
 
       // Tidak responsif: skip FU biasa. Pesan info pengiriman tetap dikirim,
       // dan reminder reorder tetap dikirim (versi re-engagement).
@@ -645,13 +624,6 @@ module.exports = async function handler(req, res) {
             continue;
           }
 
-          if (!isInfoRule(rule) && jedaJual.has(s.customer_id)) {
-            await sb('followup_schedule_pelanggan', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
-            results.skipped++;
-            results.details.push({ customer: customer.nama, status: 'skipped', reason: 'jeda_reaksi', source: 'pelanggan' });
-            continue;
-          }
-
           if (!forceMode && !shouldSendNow(s, customer)) {
             results.skipped_timing++;
             continue;
@@ -819,18 +791,10 @@ async function handleClosingFU(req, res) {
 
     if (!convs.length) return res.json({ ...results, message: 'Tidak ada closing FU hari ini' });
 
-    const jedaJual = await loadJedaJual();
-
     for (const conv of convs) {
       const customer = conv.customers;
       const product  = conv.products;
       if (!customer?.wa_number) { results.skipped++; continue; }
-      if (jedaJual.has(conv.customer_id)) {
-        await sb('conversations', `id=eq.${conv.id}`, { method: 'PATCH', body: { close_intent_at: null, close_fu_count: 0 } }).catch(() => {});
-        results.skipped++;
-        results.details.push({ customer: customer.nama, status: 'skipped', reason: 'jeda_reaksi' });
-        continue;
-      }
 
       const fuCount  = conv.close_fu_count || 0;
       const csNama   = product?.persona_cs_nama || 'Sari';
