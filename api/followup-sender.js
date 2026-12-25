@@ -21,6 +21,46 @@ const DELAY_MIN_MS       = 5000;  // delay min antar pesan (5 detik)
 const DELAY_MAX_MS       = 15000; // delay max antar pesan (15 detik)
 const MAX_NO_REPLY       = 3;   // maks FU berturut-turut tanpa balas → auto tidak_responsif
 
+// Pesan INFO (status pengiriman) tidak minta balasan → tidak dihitung "nggak dibalas",
+// dan tetap dikirim walau customer berlabel tidak_responsif.
+const INFO_TIPES = new Set(['sebelum_deliv', 'event_otw', 'event_sampai']);
+// Dedup kirim: rule yang sama ke customer + produk yang sama tidak dikirim ulang dalam jendela ini.
+// Dulu dedup-nya permanen → reorder cuma jalan sekali seumur hidup customer.
+const DEDUP_WINDOW_DAYS         = 7;
+const DEDUP_WINDOW_REORDER_DAYS = 14;
+
+function isInfoRule(rule) { return INFO_TIPES.has(rule?.tipe); }
+function isReorderRule(rule, ruleNama) { return rule?.tipe === 'reorder' || ruleNama === 'reorder_auto'; }
+
+// dedup_key format baru: "<customer>:<rule>:<produk>:o:<order_id>" → ambil order_id-nya
+function orderIdFromDedup(dk) {
+  if (!dk || typeof dk !== 'string') return null;
+  const i = dk.lastIndexOf(':o:');
+  return i >= 0 ? dk.slice(i + 3) || null : null;
+}
+
+// Set key "customer__rule__produk" yang sudah terkirim dalam jendela dedup (per tipe)
+async function loadRecentSent(table) {
+  const since = new Date(Date.now() - DEDUP_WINDOW_REORDER_DAYS * 86400000).toISOString();
+  const rows = await sbAll(table,
+    `status=eq.sent&sent_at=gte.${encodeURIComponent(since)}&select=customer_id,rule_nama,product_id,sent_at&order=id.asc`
+  ).catch(() => []);
+  const map = new Map(); // key → sent_at terbaru (ms)
+  for (const e of rows) {
+    const k = `${e.customer_id}__${e.rule_nama}__${e.product_id || ''}`;
+    const t = new Date(e.sent_at).getTime();
+    if (!map.has(k) || map.get(k) < t) map.set(k, t);
+  }
+  return map;
+}
+
+function sentRecently(recentMap, key, isReorder) {
+  const t = recentMap.get(key);
+  if (!t) return false;
+  const windowMs = (isReorder ? DEDUP_WINDOW_REORDER_DAYS : DEDUP_WINDOW_DAYS) * 86400000;
+  return Date.now() - t < windowMs;
+}
+
 // Per-product adaptive rate: setiap 10 order = +1 customer per 5 menit, max 3
 // 1-10  order → 1 per run
 // 11-20 order → 2 per run
@@ -302,30 +342,20 @@ module.exports = async function handler(req, res) {
       return res.json({ ...results, message: 'Tidak ada jadwal hari ini' });
     }
 
-    // Dedup: cek jadwal yang sudah SENT — 1 customer + 1 rule_nama + product = cuma boleh 1x kirim
-    // Include product_id supaya multi-product reorder tidak salah skip
-    const sentSet = new Set();
-    const dedupSkipIds = [];
+    // Dedup: 1 customer + 1 rule_nama + produk tidak dikirim 2x dalam jendela dedup.
+    // Bukan permanen lagi → siklus reorder berikutnya (order baru) tetap bisa jalan.
+    const recentSent = await loadRecentSent('followup_schedule');
+    const batchSeen = new Set();
+    const toSkipDedup = [];
     for (const s of schedules) {
-      const dedupKey = `${s.customer_id}__${s.rule_nama}__${s.product_id || ''}`;
-      if (s.status === 'pending' && sentSet.has(dedupKey)) {
-        dedupSkipIds.push(s.id);
+      const k = `${s.customer_id}__${s.rule_nama}__${s.product_id || ''}`;
+      const reorder = s.rule_nama === 'reorder_auto' || s.followup_rules?.tipe === 'reorder';
+      if (batchSeen.has(k) || sentRecently(recentSent, k, reorder)) {
+        toSkipDedup.push(s);
         continue;
       }
-      sentSet.add(dedupKey);
+      batchSeen.add(k);
     }
-    // Juga cek yang sudah sent di DB (dari run sebelumnya)
-    const existSent = await sbAll('followup_schedule',
-      `status=eq.sent&select=customer_id,rule_nama,product_id&order=id.asc`);
-    for (const e of existSent) {
-      sentSet.add(`${e.customer_id}__${e.rule_nama}__${e.product_id || ''}`);
-    }
-    // Mark duplikat pending → skipped
-    const toSkipDedup = schedules.filter(s => {
-      const k = `${s.customer_id}__${s.rule_nama}__${s.product_id || ''}`;
-      return dedupSkipIds.includes(s.id) ||
-        (existSent.some(e => e.customer_id === s.customer_id && e.rule_nama === s.rule_nama && (e.product_id || '') === (s.product_id || '')));
-    });
     for (const s of toSkipDedup) {
       await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
       results.skipped++;
@@ -378,8 +408,12 @@ module.exports = async function handler(req, res) {
         continue;
       }
 
-      // Tidak responsif: skip semua FU
-      if (customer.fu_status === 'tidak_responsif' && !forceMode) {
+      const infoMsg    = isInfoRule(rule);
+      const reorderMsg = isReorderRule(rule, s.rule_nama);
+
+      // Tidak responsif: skip FU biasa. Pesan info pengiriman tetap dikirim,
+      // dan reminder reorder tetap dikirim (versi re-engagement).
+      if (customer.fu_status === 'tidak_responsif' && !forceMode && !infoMsg && !reorderMsg) {
         await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
         results.skipped++;
         results.details.push({ customer: customer.nama, status: 'skipped', reason: 'tidak_responsif' });
@@ -396,10 +430,20 @@ module.exports = async function handler(req, res) {
         const userAI = await getUserAIConfig(s.user_id);
         const apiKey = userAI.key;
 
-        const orders = await sb('orders',
-          `nomer_hp=eq.${customer.wa_number}&user_id=eq.${s.user_id}&order=created_at.desc&limit=1&select=produk,nomer_resi,ekspedisi,status_resi,alamat,jumlah_cod`
-        ).catch(() => []);
-        const order = orders[0] || null;
+        // Pakai order yang dijadwalkan (dari dedup_key), fallback ke order terbaru customer
+        const ORDER_SEL = 'select=produk,nomer_resi,ekspedisi,status_resi,alamat,jumlah_cod,qty,jumlah_produk';
+        let order = null;
+        const schedOrderId = orderIdFromDedup(s.dedup_key);
+        if (schedOrderId) {
+          const rows = await sb('orders', `id=eq.${encodeURIComponent(schedOrderId)}&${ORDER_SEL}`).catch(() => []);
+          order = rows[0] || null;
+        }
+        if (!order) {
+          const orders = await sb('orders',
+            `nomer_hp=eq.${customer.wa_number}&user_id=eq.${s.user_id}&order=created_at.desc&limit=1&${ORDER_SEL}`
+          ).catch(() => []);
+          order = orders[0] || null;
+        }
 
         // Jadwal yang sudah lewat >3 hari tidak dikirim lagi (backlog lama waktu cron belum jalan)
         if (s.scheduled_date && s.scheduled_date < staleCutoff) {
@@ -423,7 +467,7 @@ module.exports = async function handler(req, res) {
           continue;
         }
 
-        const reEngage = customer.fu_status === 'tidak_responsif';
+        const reEngage = customer.fu_status === 'tidak_responsif' && reorderMsg;
         const prodBaseUrl = resolveAIBase(s.products, userAI);
         const hasil = await generatePesan(rule, customer, order, apiKey, reEngage, prodBaseUrl);
         if (!hasil) {
@@ -493,11 +537,15 @@ module.exports = async function handler(req, res) {
           ? { send_minute_slot: getSpreadSlot(customer) }
           : {};
 
-        // Hitung counter baru
-        const newNoReplyCount = (customer.fu_no_reply_count || 0) + 1;
+        // Hitung counter baru — pesan info (otw/sampai/sebelum diterima) tidak dihitung "nggak dibalas"
+        const newNoReplyCount = infoMsg
+          ? (customer.fu_no_reply_count || 0)
+          : (customer.fu_no_reply_count || 0) + 1;
         const newSentCount    = (customer.fu_sent_count || 0) + 1;
         // Auto-label tidak_responsif kalau sudah MAX_NO_REPLY kali tanpa balas
-        const autoStatus = newNoReplyCount >= MAX_NO_REPLY ? 'tidak_responsif' : 'aktif';
+        const autoStatus = infoMsg
+          ? (customer.fu_status === 'tidak_responsif' ? 'tidak_responsif' : 'aktif')
+          : (newNoReplyCount >= MAX_NO_REPLY ? 'tidak_responsif' : 'aktif');
 
         await Promise.all([
           sb('followup_schedule', `id=eq.${s.id}`, {
@@ -537,15 +585,14 @@ module.exports = async function handler(req, res) {
         `,products(wa_session_id)&limit=5000`);
 
       if (pelangganSchedules.length) {
-        // Dedup pelanggan
+        // Dedup pelanggan — jendela waktu, bukan permanen (supaya reorder bisa berulang)
+        const pRecentSent = await loadRecentSent('followup_schedule_pelanggan');
         const pSentSet = new Set();
-        const pExistSent = await sbAll('followup_schedule_pelanggan',
-          `status=eq.sent&select=customer_id,rule_nama,product_id&order=id.asc`);
-        for (const e of pExistSent) pSentSet.add(`${e.customer_id}__${e.rule_nama}__${e.product_id || ''}`);
 
         const pActive = pelangganSchedules.filter(s => {
           const k = `${s.customer_id}__${s.rule_nama}__${s.product_id || ''}`;
-          if (pSentSet.has(k)) {
+          const reorder = s.rule_nama === 'reorder_auto' || s.followup_rules_pelanggan?.tipe === 'reorder';
+          if (pSentSet.has(k) || sentRecently(pRecentSent, k, reorder)) {
             sb('followup_schedule_pelanggan', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } }).catch(() => {});
             results.skipped++;
             return false;
@@ -597,7 +644,7 @@ module.exports = async function handler(req, res) {
               continue;
             }
 
-            const reEngage = customer.fu_status === 'tidak_responsif';
+            const reEngage = customer.fu_status === 'tidak_responsif' && !isInfoRule(rule);
             const pelBaseUrl = resolveAIBase(s.products, pelUserAI);
             const hasil = await generatePesan(rule, customer, order, apiKey, reEngage, pelBaseUrl);
             if (!hasil) {

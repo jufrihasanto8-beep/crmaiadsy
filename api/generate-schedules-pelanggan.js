@@ -35,9 +35,16 @@ function addDays(dateStr, n) {
   return d.toISOString().slice(0, 10);
 }
 
+// dedup_key LAMA: per customer + rule + produk (seumur hidup). Dipakai untuk baca data lama.
 function makeDedup(customerId, ruleName, productId) {
   return `${customerId}:${ruleName}:${productId || 'ALL'}`;
 }
+// dedup_key BARU: per repeat order → tiap siklus beli lagi dapat jadwalnya sendiri
+function makeDedupOrder(customerId, ruleName, productId, orderId) {
+  return `${makeDedup(customerId, ruleName, productId)}:o:${orderId}`;
+}
+function isLegacyKey(dk) { return !!dk && !dk.includes(':o:'); }
+function roDate(o) { return o.created_at ? String(o.created_at).slice(0, 10) : null; }
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -62,27 +69,85 @@ export default async function handler(req, res) {
     if (!repeatOrders.length) return res.json({ created: 0, skipped: 0, message: 'Tidak ada repeat order yang sudah dikirim' });
 
     // 3. Customers & products (limit=10000, Supabase default cuma 1000!)
-    const [customers, products] = await Promise.all([
+    const [customers, products, csOrders] = await Promise.all([
       sb('customers', `user_id=eq.${user_id}&select=id,wa_number,product_id&limit=10000`),
-      sb('products', `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari&limit=1000`)
+      sb('products', `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari&limit=1000`),
+      // Order dari CS (tabel orders) — kalau customer beli lagi lewat CS setelah repeat order,
+      // reminder reorder siklus repeat ini tidak perlu (diurus generate-schedules)
+      sb('orders', `user_id=eq.${user_id}&select=nomer_hp,product_id,tanggal,created_at,nomer_resi&order=created_at.desc&limit=5000`).catch(() => [])
     ]);
     const productMap = {};
     products.forEach(p => { productMap[p.id] = p; });
     const custMap = {};
     customers.forEach(c => { custMap[c.id] = c; });
 
-    // 4. Existing dedup_keys — fallback kalau kolom belum ada
+    // 4. Existing schedules — fallback kalau kolom dedup_key belum ada
     let existKeys = new Set();
     let hasDedupCol = false;
+    let existRows = [];
     try {
-      const existRows = await sb('followup_schedule_pelanggan',
-        `user_id=eq.${user_id}&select=dedup_key&limit=50000`);
+      existRows = await sb('followup_schedule_pelanggan',
+        `user_id=eq.${user_id}&select=id,dedup_key,customer_id,rule_nama,product_id,scheduled_date,status&limit=50000`);
       existKeys = new Set(existRows.map(e => e.dedup_key).filter(Boolean));
       hasDedupCol = true;
     } catch {
-      const existRows = await sb('followup_schedule_pelanggan',
-        `user_id=eq.${user_id}&select=customer_id,rule_nama,product_id&limit=50000`);
-      existKeys = new Set(existRows.map(e => `${e.customer_id}:${e.rule_nama}:${e.product_id || 'ALL'}`));
+      existRows = await sb('followup_schedule_pelanggan',
+        `user_id=eq.${user_id}&select=id,customer_id,rule_nama,product_id,scheduled_date,status&limit=50000`);
+      existKeys = new Set(existRows.map(e => makeDedup(e.customer_id, e.rule_nama, e.product_id)));
+    }
+
+    // Jadwal format lama menutup repeat order yang dibuat sampai tanggal jadwal itu
+    const legacyCoverUntil = new Map();
+    for (const e of existRows) {
+      if (hasDedupCol && !isLegacyKey(e.dedup_key)) continue;
+      const k = makeDedup(e.customer_id, e.rule_nama, e.product_id);
+      const d = e.scheduled_date || '';
+      if (!legacyCoverUntil.has(k) || legacyCoverUntil.get(k) < d) legacyCoverUntil.set(k, d);
+    }
+    function sudahAdaJadwal(custId, ruleNama, pid, order) {
+      if (existKeys.has(makeDedupOrder(custId, ruleNama, pid, order.id))) return true;
+      const cover = legacyCoverUntil.get(makeDedup(custId, ruleNama, pid));
+      const od = roDate(order);
+      return !!(cover && od && od <= cover);
+    }
+
+    // Repeat order terbaru per customer + produk → reorder hanya untuk siklus terakhir
+    const latestRepeat = new Map();
+    for (const o of repeatOrders) {
+      if (!o.customer_id) continue;
+      const k = `${o.customer_id}:${o.product_id || 'ALL'}`;
+      const cur = latestRepeat.get(k);
+      if (!cur || String(cur.created_at || '') < String(o.created_at || '')) latestRepeat.set(k, o);
+    }
+    const isLatestRepeat = o => {
+      const l = latestRepeat.get(`${o.customer_id}:${o.product_id || 'ALL'}`);
+      return !l || l.id === o.id;
+    };
+
+    // Order CS terbaru per nomor + produk. Baris orders yang dibuat dari repeat order
+    // (resi diisi di halaman Pelanggan → ikut masuk tabel orders) tidak dihitung.
+    const repeatResi = new Set(repeatOrders.map(o => o.nomer_resi).filter(Boolean));
+    const latestCsOrder = new Map();
+    for (const o of csOrders) {
+      if (o.nomer_resi && repeatResi.has(o.nomer_resi)) continue;
+      const k = `${normalizePhone(o.nomer_hp)}:${o.product_id || 'ALL'}`;
+      const d = String(o.tanggal || o.created_at || '').slice(0, 10);
+      if (!latestCsOrder.has(k) || latestCsOrder.get(k) < d) latestCsOrder.set(k, d);
+    }
+    const sudahBeliLagiLewatCS = (cust, o) => {
+      const d = latestCsOrder.get(`${normalizePhone(cust.wa_number)}:${o.product_id || 'ALL'}`);
+      return !!(d && d > (roDate(o) || ''));
+    };
+
+    // Reminder reorder pending dari siklus lama yang perlu dibatalkan
+    const staleReorderIds = new Set();
+    function batalkanReorderLama(custId, ruleNama, pid, keepKey) {
+      for (const e of existRows) {
+        if (e.status !== 'pending') continue;
+        if (e.customer_id !== custId || e.rule_nama !== ruleNama || (e.product_id || null) !== (pid || null)) continue;
+        if (hasDedupCol && e.dedup_key === keepKey) continue;
+        staleReorderIds.add(e.id);
+      }
     }
 
     // 4a. Existing pending untuk auto-skip
@@ -129,9 +194,9 @@ export default async function handler(req, res) {
         if (!cust) { skipReasons.no_cust++; continue; }
 
         const pid = order.product_id || null;
-        const dk  = makeDedup(cust.id, rule.nama, pid);
+        const dk  = makeDedupOrder(cust.id, rule.nama, pid, order.id);
 
-        if (existKeys.has(dk)) { skipReasons.duplicate++; continue; }
+        if (sudahAdaJadwal(cust.id, rule.nama, pid, order)) { skipReasons.duplicate++; continue; }
 
         if (rule.product_id && order.product_id && rule.product_id !== order.product_id) {
           skipReasons.prod_mismatch++; continue;
@@ -145,6 +210,7 @@ export default async function handler(req, res) {
           scheduledDate = addDays(base, hari);
         } else if (isReorder) {
           if (order.status !== 'selesai') { skipReasons.not_dikirim++; continue; }
+          if (!isLatestRepeat(order) || sudahBeliLagiLewatCS(cust, order)) { skipReasons.duplicate++; continue; }
           const prod = productMap[order.product_id];
           if (!prod?.konsumsi_hari) { skipReasons.no_base++; continue; }
           const qty = parseInt(order.qty) || 1;
@@ -171,6 +237,7 @@ export default async function handler(req, res) {
         if (diff > 30) { skipReasons.too_old++; continue; }
 
         const isPast = scheduledDate < today;
+        if (isReorder && !isPast) batalkanReorderLama(cust.id, rule.nama, pid, dk);
 
         const row = {
           user_id,
@@ -216,9 +283,23 @@ export default async function handler(req, res) {
       created += Math.min(200, toInsert.length - i);
     }
 
+    // 8. Batalkan reminder reorder pending dari siklus lama
+    let staleCancelled = 0;
+    const staleIds = [...staleReorderIds];
+    for (let i = 0; i < staleIds.length; i += 50) {
+      const ids = staleIds.slice(i, i + 50);
+      try {
+        await sb('followup_schedule_pelanggan',
+          `status=eq.pending&or=(${ids.map(id => `id.eq.${id}`).join(',')})`,
+          { method: 'PATCH', body: { status: 'skipped' } }
+        );
+        staleCancelled += ids.length;
+      } catch (e) { console.warn('[generate-schedules-pelanggan] cancel stale reorder error:', e.message); }
+    }
+
     const skipped = Object.values(skipReasons).reduce((a, b) => a + b, 0);
     return res.json({
-      created, skipped,
+      created, skipped, reorder_lama_dibatalkan: staleCancelled,
       repeat_orders_total: repeatOrders.length,
       rules_count: rules.length,
       skip_reasons: skipReasons
