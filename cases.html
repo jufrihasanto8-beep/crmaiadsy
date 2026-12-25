@@ -113,6 +113,10 @@ tbody tr:hover{background:rgba(59,130,246,.03)}
 .bdg-eskal{background:rgba(245,158,11,.12);color:#f59e0b;border:1px solid rgba(245,158,11,.25)}
 .bdg-aktif{background:rgba(34,197,94,.1);color:#22c55e;border:1px solid rgba(34,197,94,.2)}
 .bdg-proses{background:rgba(59,130,246,.1);color:#3b82f6;border:1px solid rgba(59,130,246,.2)}
+.bdg-kasus{background:rgba(239,68,68,.1);color:#ef4444;border:1px solid rgba(239,68,68,.25);margin-left:4px}
+.bdg-jeda{background:rgba(168,85,247,.1);color:#a855f7;border:1px solid rgba(168,85,247,.25);margin-left:4px}
+.kasus-note{font-size:11px;color:var(--text-2);margin-top:3px;max-width:320px}
+.btn-beres{font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#333);background:transparent;color:var(--text-2);cursor:pointer;margin-right:6px}
 .bdg-lain{background:rgba(100,116,139,.08);color:var(--text-2);border:1px solid var(--border)}
 .aksi-cell{display:flex;align-items:center;gap:6px}
 .btn-buka{display:inline-flex;align-items:center;gap:5px;padding:6px 14px;border-radius:8px;background:#22c55e;color:#fff;font-size:12px;font-weight:600;border:none;cursor:pointer;text-decoration:none;transition:opacity .15s;white-space:nowrap}
@@ -207,6 +211,7 @@ body.light .skel{background:linear-gradient(90deg,#e2e8f0 25%,#f1f5f9 50%,#e2e8f
       <div class="tabs2" id="tabs">
         <button class="tab2 active" onclick="setTab('semua',this)">Semua <span class="tc-cnt" id="cnt-semua">0</span></button>
         <button class="tab2" onclick="setTab('eskalasi',this)">Eskalasi <span class="tc-cnt" id="cnt-eskal">0</span></button>
+        <button class="tab2" onclick="setTab('kasus',this)">Masalah Paket <span class="tc-cnt" id="cnt-kasus">0</span></button>
         <button class="tab2" onclick="setTab('lainnya',this)">Lainnya <span class="tc-cnt" id="cnt-lain">0</span></button>
       </div>
       <div class="search2">
@@ -287,7 +292,8 @@ async function init() {
   const prodFilter = window.__activeProductFilter || null;
   const prodQ = prodFilter ? `&product_id=eq.${prodFilter}` : '';
   const [convs, custs] = await Promise.all([
-    sbGet('conversations', `user_id=eq.${uid}&status=in.(baru,diproses,eskalasi)${prodQ}&select=id,customer_id,product_id,status,updated_at,state,created_at&order=updated_at.desc`),
+    // Masalah paket yang dicatat AI tetap muncul walau percakapannya sudah selesai
+    sbGet('conversations', `user_id=eq.${uid}&or=(status.in.(baru,diproses,eskalasi),state->>kasus_terbuka.eq.true)${prodQ}&select=id,customer_id,product_id,status,updated_at,state,created_at&order=updated_at.desc`),
     sbGet('customers', `user_id=eq.${uid}&select=id,wa_number,nama`)
   ]);
 
@@ -354,6 +360,7 @@ function onSearch(v) { searchQ = v.toLowerCase().trim(); page = 1; renderTable()
 function getFiltered() {
   let list = allCases;
   if (currentTab === 'eskalasi') list = list.filter(c => c.status === 'eskalasi');
+  else if (currentTab === 'kasus') list = list.filter(c => c.state?.kasus_terbuka === true);
   else if (currentTab === 'lainnya') list = list.filter(c => c.status !== 'eskalasi');
   if (searchQ) {
     list = list.filter(c => {
@@ -371,6 +378,7 @@ function renderTable() {
 
   document.getElementById('cnt-semua').textContent = allCases.length;
   document.getElementById('cnt-eskal').textContent = eskalCnt;
+  document.getElementById('cnt-kasus').textContent = allCases.filter(c => c.state?.kasus_terbuka === true).length;
   document.getElementById('cnt-lain').textContent  = lainCnt;
   document.getElementById('case-sub').textContent  = filtered.length + ' case membutuhkan perhatian';
 
@@ -403,6 +411,19 @@ function renderTable() {
     else
       badge = `<span class="bdg bdg-aktif">🟢 BARU</span>`;
 
+    // Masalah paket yang dicatat AI (rusak/kurang/salah kirim/telat) + jeda penawaran reaksi serius
+    const st = c.state || {};
+    const kasusList = Array.isArray(st.kasus) ? st.kasus : [];
+    const kasusAkhir = kasusList[kasusList.length - 1];
+    let kasusNote = '';
+    if (st.kasus_terbuka && kasusAkhir) {
+      badge += `<span class="bdg bdg-kasus">📦 ${escH(KASUS_LABEL[kasusAkhir.tipe] || 'Masalah paket')}</span>`;
+      if (kasusAkhir.catatan) kasusNote = `<div class="kasus-note">${escH(kasusAkhir.catatan)}</div>`;
+    }
+    if (st.jeda_jual_sampai && new Date(st.jeda_jual_sampai) > new Date()) {
+      badge += `<span class="bdg bdg-jeda" title="Penawaran beli lagi dijeda sampai ${escH(fmtDate(st.jeda_jual_sampai))}">⏸ Jeda tawaran</span>`;
+    }
+
     return `<tr>
       <td>
         <div class="cust-cell">
@@ -418,9 +439,10 @@ function renderTable() {
         <div>${relTimeShort(c.updated_at)}</div>
         <div style="color:var(--text-2);font-size:11px;margin-top:2px">${fmtDate(c.updated_at)}</div>
       </td>
-      <td>${badge}</td>
+      <td>${badge}${kasusNote}</td>
       <td>
         <div class="aksi-cell">
+          ${st.kasus_terbuka ? `<button class="btn-beres" onclick="tandaiBeres('${c.id}')">Tandai beres</button>` : ''}
           <a class="btn-buka" href="${chatUrl}">Buka Chat</a>
           <a class="btn-arrow" href="${chatUrl}">→</a>
         </div>
@@ -432,6 +454,29 @@ function renderTable() {
   document.getElementById('pager-info').textContent = `${start+1}–${end} dari ${total} case`;
   document.getElementById('btn-prev').disabled = page <= 1;
   document.getElementById('btn-next').disabled = end >= total;
+}
+
+const KASUS_LABEL = {
+  rusak: 'Barang rusak', kurang: 'Isi kurang', salah_kirim: 'Salah kirim',
+  telat: 'Kiriman telat', lainnya: 'Masalah paket',
+};
+
+async function tandaiBeres(convId) {
+  const c = allCases.find(x => x.id === convId);
+  if (!c) return;
+  // Ambil state terbaru dulu supaya catatan lain di state tidak ketimpa
+  sbCacheClear('conversations');
+  const fresh = await sbGet('conversations', `id=eq.${convId}&select=state`).catch(() => []);
+  const st = { ...((fresh[0] && fresh[0].state) || c.state || {}) };
+  st.kasus_terbuka = false;
+  if (Array.isArray(st.kasus)) st.kasus = st.kasus.map(k => ({ ...k, selesai: true }));
+  try {
+    await sbPatch('conversations', `id=eq.${convId}`, { state: st });
+    c.state = st;
+    renderTable();
+  } catch (e) {
+    alert('Gagal menandai beres: ' + e.message);
+  }
 }
 
 function prevPage() { if (page > 1) { page--; renderTable(); } }
