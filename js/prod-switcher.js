@@ -19,7 +19,8 @@
 .prod-sw-arrow{font-size:10px;color:#64748b;transition:transform .15s;flex-shrink:0}
 .prod-sw-trigger.open .prod-sw-arrow{transform:rotate(180deg)}
 
-.prod-sw-dropdown{position:absolute;z-index:999;background:#1e293b;border:1.5px solid rgba(255,255,255,.1);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.4);min-width:200px;max-width:240px;overflow:hidden;animation:swDrop .12s ease}
+.prod-sw-dropdown{position:absolute;z-index:999;background:#1e293b;border:1.5px solid rgba(255,255,255,.1);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.4);min-width:200px;max-width:240px;overflow:hidden;display:flex;flex-direction:column;animation:swDrop .12s ease}
+.prod-sw-list{overflow-y:auto;overscroll-behavior:contain;flex:1 1 auto;min-height:0}
 @keyframes swDrop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
 .prod-sw-opt{display:flex;align-items:center;gap:9px;padding:9px 12px;cursor:pointer;transition:background .1s}
 .prod-sw-opt:hover{background:rgba(255,255,255,.06)}
@@ -137,6 +138,9 @@ body.light .prod-sw-divider{background:rgba(0,0,0,.07)}
     dd.className = 'prod-sw-dropdown';
     dd.id = 'ps-dropdown';
     dd.style.cssText = `top:${rect.bottom + 4 + window.scrollY}px;left:${rect.left}px;width:${Math.max(rect.width, 200)}px`;
+    // Tinggi maksimal = sisa layar di bawah tombol, biar daftar produk bisa di-scroll
+    const maxH = Math.max(220, window.innerHeight - rect.bottom - 16);
+    dd.style.maxHeight = maxH + 'px';
 
     // Opsi "Semua Produk"
     const allActive = !activeProductFilter;
@@ -152,10 +156,11 @@ body.light .prod-sw-divider{background:rgba(0,0,0,.07)}
       <div class="prod-sw-divider"></div>
     `;
 
+    let listHtml = '';
     allUserProducts.forEach((p, i) => {
       const color    = COLORS[i % COLORS.length];
       const isActive = activeProductFilter === p.id;
-      dd.innerHTML += `
+      listHtml += `
         <div class="prod-sw-opt ${isActive?'active':''}" onclick="window.__switchProd('${p.id}')">
           <div class="prod-sw-opt-av" style="background:${color}">${initials(p.nama)}</div>
           <div class="prod-sw-opt-info">
@@ -166,8 +171,11 @@ body.light .prod-sw-divider{background:rgba(0,0,0,.07)}
         </div>
       `;
     });
+    dd.innerHTML += `<div class="prod-sw-list">${listHtml}</div>`;
 
     document.body.appendChild(dd);
+    const act = dd.querySelector('.prod-sw-list .prod-sw-opt.active');
+    if (act) act.scrollIntoView({ block: 'nearest' });
   }
 
   function removeDropdown() {
