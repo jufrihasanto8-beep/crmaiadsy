@@ -275,13 +275,22 @@ function shouldSendNow(schedule, customer) {
     return new Date() >= new Date(schedule.send_after);
   }
 
-  // Legacy fallback: jadwal lama tanpa send_after → pakai slot timing
-  const targetHour = customer.optimal_send_hour != null
-    ? customer.optimal_send_hour
-    : DEFAULT_SEND_HOUR;
-  const slot     = getSpreadSlot(customer);
-  const sendHour = Math.max(targetHour + (slot / 60), 7);
-  return currentHour >= sendHour;
+  // Tanpa send_after → pakai jam optimal customer + slot acak.
+  // Dulu jam kirim = jam optimal + slot (0–12 jam) tanpa batas: kalau hasilnya ≥ 21.00
+  // jadwal tidak pernah lolos lalu dibuang sebagai kadaluarsa. Sekarang slot disebar
+  // HANYA di sisa jendela kirim hari itu (jam optimal s/d 20.30 WIB).
+  return currentHour >= sendHourFor(customer);
+}
+
+const SEND_WINDOW_START = 7;     // 07.00 WIB
+const SEND_WINDOW_LAST  = 20.5;  // slot terakhir 20.30 WIB (kirim berhenti 21.00)
+
+function sendHourFor(customer) {
+  const raw = customer.optimal_send_hour != null ? Number(customer.optimal_send_hour) : DEFAULT_SEND_HOUR;
+  const target = Math.min(Math.max(Number.isFinite(raw) ? raw : DEFAULT_SEND_HOUR, SEND_WINDOW_START), SEND_WINDOW_LAST);
+  const slot = getSpreadSlot(customer);                    // 0 .. SPREAD_WINDOW_H*60 menit
+  const frac = Math.min(Math.max(slot / (SPREAD_WINDOW_H * 60), 0), 1);
+  return target + frac * (SEND_WINDOW_LAST - target);
 }
 
 // Kunci jadwal sebelum kirim: hanya 1 runner (Vercel cron / VPS / klik manual) yang
@@ -742,7 +751,7 @@ if (typeof process !== 'undefined' && process.argv[1] && process.argv[1].endsWit
   const args  = process.argv.slice(2);
   const mode  = (args.find(a => a.startsWith('--mode=')) || '').replace('--mode=', '') || 'followup';
   const force = args.includes('--force');
-  const req   = { method: 'POST', query: { mode, force: force ? 'true' : 'false' }, body: { mode, force }, headers: { 'x-cron-secret': process.env.CRON_SECRET || 'crmadsy2026secret' } };
+  const req   = { method: 'POST', query: { mode, force: force ? 'true' : 'false' }, body: { mode, force }, headers: { 'x-cron-secret': process.env.CRON_SECRET || '' } };
   const res   = {
     json:   (data) => { process.stdout.write(JSON.stringify(data) + '\n'); },
     status: (code) => ({ json: (data) => { process.stderr.write(JSON.stringify({ code, ...data }) + '\n'); } }),
@@ -783,7 +792,7 @@ async function handleClosingFU(req, res) {
       `&close_intent_at=lte.${encodeURIComponent(cutoffIso)}` +
       `&close_fu_count=lt.${MAX_FU}` +
       `&status=neq.selesai` +
-      `&select=id,user_id,customer_id,product_id,close_fu_count,state` +
+      `&select=id,user_id,customer_id,product_id,close_fu_count,close_intent_at,state` +
       `,customers(nama,wa_number,produk)` +
       `,products(nama,harga,harga_bundling,wa_session_id,persona_cs_nama,diskon_info)` +
       `&limit=30`
@@ -847,21 +856,12 @@ Buat 1 pesan WA follow-up closing yang singkat (maks 2-3 kalimat). Bahasa Indone
         let sessionId = conv.user_id;
         if (product?.wa_session_id) sessionId = product.wa_session_id;
 
-        // Kirim WA
-        await sendWA(sessionId, customer.wa_number, pesan);
-
-        // Log ke conv_messages
-        await sb('conv_messages', '', {
-          method: 'POST', prefer: 'return=minimal',
-          body: { conversation_id: conv.id, isi: pesan, role: 'ai' }
-        });
-
-        // Update counter + last_msg_at
-        const newCount = fuCount + 1;
+        // Hitung jadwal closing FU berikutnya
         // Hari 1: FU 1,2,3 interval 1 jam  → close_intent_at = now (trigger 1 jam lagi)
-        // Hari 2: FU 4 setelah ~23 jam     → close_intent_at = now + 22 jam (trigger 23 jam lagi)
+        // Hari 2: FU 4 setelah ~23 jam     → close_intent_at = now + 22 jam
         // Hari 3: FU 5 setelah ~23 jam     → close_intent_at = now + 22 jam
         // Stop: newCount >= 5              → close_intent_at = null
+        const newCount = fuCount + 1;
         let nextIntentAt = null;
         if (newCount < MAX_FU) {
           const isNextDay = newCount >= 3; // selesai hari 1 → lanjut hari berikutnya
@@ -869,12 +869,40 @@ Buat 1 pesan WA follow-up closing yang singkat (maks 2-3 kalimat). Bahasa Indone
             ? new Date(now.getTime() + 22 * 60 * 60 * 1000).toISOString()
             : now.toISOString();
         }
-        const patch = {
-          close_fu_count: newCount,
-          last_msg_at: now.toISOString(),
-          close_intent_at: nextIntentAt,
-        };
-        await sb('conversations', `id=eq.${conv.id}`, { method: 'PATCH', body: patch });
+
+        // Kunci dulu sebelum kirim (sama seperti claimSchedule): counter dinaikkan hanya
+        // kalau masih sama dengan yang kita baca. Runner lain (VPS / Vercel lama / klik
+        // manual) dapat 0 baris → lewati, jadi pesan closing tidak terkirim dobel.
+        const countFilter = fuCount === 0
+          ? 'or=(close_fu_count.eq.0,close_fu_count.is.null)'
+          : `close_fu_count=eq.${fuCount}`;
+        const claimed = await sb('conversations', `id=eq.${conv.id}&${countFilter}`, {
+          method: 'PATCH', prefer: 'return=representation',
+          body: { close_fu_count: newCount, close_intent_at: nextIntentAt },
+        });
+        if (!Array.isArray(claimed) || !claimed.length) {
+          results.skipped++;
+          results.details.push({ customer: customer.nama, status: 'skipped', reason: 'sudah_diproses_runner_lain' });
+          continue;
+        }
+
+        // Kirim WA — kalau gagal, kembalikan counter supaya dicoba lagi run berikutnya
+        try {
+          await sendWA(sessionId, customer.wa_number, pesan);
+        } catch (sendErr) {
+          await sb('conversations', `id=eq.${conv.id}&close_fu_count=eq.${newCount}`, {
+            method: 'PATCH', body: { close_fu_count: fuCount, close_intent_at: conv.close_intent_at || now.toISOString() },
+          }).catch(() => {});
+          throw sendErr;
+        }
+
+        // Pesan sudah terkirim: kegagalan simpan log di bawah tidak boleh bikin kirim ulang
+        await sb('conv_messages', '', {
+          method: 'POST', prefer: 'return=minimal',
+          body: { conversation_id: conv.id, isi: pesan, role: 'ai' }
+        }).catch(e => console.warn('[closing-fu] log pesan gagal:', conv.id, e.message));
+        await sb('conversations', `id=eq.${conv.id}`, { method: 'PATCH', body: { last_msg_at: now.toISOString() } })
+          .catch(() => {});
 
         results.sent++;
         results.details.push({ customer: customer.nama, fu_ke: newCount, status: 'sent' });

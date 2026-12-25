@@ -143,6 +143,7 @@ body.light #prod-group-list .pg-card .btn{background:#f1f5f9;border-color:#e2e8f
 </style>
 </head>
 <body>
+<script src="js/auth-fetch.js"></script>
 <script>if(localStorage.getItem('cs_theme')!=='dark')document.body.classList.add('light');</script>
 <div id="toast"></div>
 <div class="app-layout">
@@ -425,7 +426,7 @@ function saveAccount() {
 
 // ── WA CONNECT ──────────────────────────────────────────
 const BAILEYS_PROXY  = '/api/baileys-proxy';
-const BAILEYS_SECRET = 'crmadsy2026secret';
+// Secret Baileys ditambahkan oleh /api/baileys-proxy di server (tidak pernah ada di browser)
 let waUserId = null;
 let waPollInterval = null;
 let activeQRSession = null;
@@ -525,7 +526,7 @@ async function startQR(sessionId, prodNama, prodId) {
     await baileysFetch(`/session/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret: BAILEYS_SECRET, session_id: activeQRSession }),
+      body: JSON.stringify({ session_id: activeQRSession }),
     });
   } catch(e) {
     document.getElementById('wa-qr-container').innerHTML = `<div style="color:#fca5a5;font-size:13px">⚠️ Tidak bisa terhubung ke server</div>`;
@@ -580,7 +581,7 @@ async function cancelQR() {
       await baileysFetch(`/session/stop`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ secret: BAILEYS_SECRET, session_id: activeQRSession }),
+        body: JSON.stringify({ session_id: activeQRSession }),
       });
     } catch(e) {}
   }
@@ -595,7 +596,7 @@ async function disconnectWA(sessionId) {
     await baileysFetch(`/session/stop`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret: BAILEYS_SECRET, session_id: sessionId }),
+      body: JSON.stringify({ session_id: sessionId }),
     });
     toastLocal('✅ WhatsApp berhasil disconnect');
     loadWAStatus();
@@ -907,7 +908,7 @@ async function kirimLinkCS(waNumber, csNama, csToken, btn) {
     const r = await baileysFetch(`/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret: BAILEYS_SECRET, session_id: sessionId, wa_number: waNumber, message: pesan })
+      body: JSON.stringify({ session_id: sessionId, wa_number: waNumber, message: pesan })
     });
     if (!r.ok) throw new Error('Baileys error: ' + r.status);
     toastLocal(`✅ Link berhasil dikirim ke ${csNama}`);
@@ -1023,7 +1024,7 @@ async function pilihGrupProduk(productId, prodNama, sessionId) {
   btn.textContent = '⏳ Memuat...';
   btn.disabled = true;
   try {
-    const res = await baileysFetch(`/groups?secret=${encodeURIComponent(BAILEYS_SECRET)}&session_id=${encodeURIComponent(sessionId)}`);
+    const res = await baileysFetch(`/groups?session_id=${encodeURIComponent(sessionId)}`);
     const data = await res.json();
     const groups = Array.isArray(data.groups) ? data.groups : [];
     if (!groups.length) {

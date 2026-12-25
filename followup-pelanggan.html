@@ -106,6 +106,7 @@ body.light .rule-card-tmpl{background:rgba(0,0,0,.03)}
 </style>
 </head>
 <body>
+<script src="js/auth-fetch.js"></script>
 <script>if(localStorage.getItem('cs_theme')!=='dark')document.body.classList.add('light');</script>
 <div class="app-layout">
   <div id="sidebar"></div>
@@ -820,6 +821,7 @@ async function doSendFU() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        session_id: sessionId,
         wa_number: sendWaNum,
         message:   imgUrl ? undefined : pesan,
         image_url: imgUrl || undefined,

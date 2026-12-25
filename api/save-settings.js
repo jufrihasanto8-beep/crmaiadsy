@@ -1,5 +1,6 @@
 // api/save-settings.js — Settings CRUD + AI helpers for AI CRM Adsy
 import Anthropic from '@anthropic-ai/sdk';
+import { requireUser } from './_lib/auth';
 
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -57,6 +58,15 @@ export default async function handler(req, res) {
 
   const body = req.body || {};
   const action = body.action || req.query.action;
+
+  // Aksi CS Undell pakai token CS sendiri; aksi lain wajib login dashboard,
+  // dan user_id selalu diambil dari sesi login (bukan dari body).
+  if (action !== 'cs-undell-get' && action !== 'cs-undell-handle') {
+    const uid = requireUser(req, res);
+    if (!uid) return;
+    body.user_id = uid;
+    if ('userId' in body) body.userId = uid;
+  }
 
   try {
 

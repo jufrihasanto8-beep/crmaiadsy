@@ -190,13 +190,16 @@ document.addEventListener('DOMContentLoaded', () => {
   if (btn) btn.textContent = document.body.classList.contains('light') ? '☀️' : '🌙';
 });
 
-async function initConfig() {
-  try {
-    const r = await fetch('/api/config');
-    const c = await r.json();
-    window.__SB_URL = c.supabase_url;
-    window.__SB_KEY = c.supabase_anon_key;
-  } catch {}
+async function authCall(payload) {
+  const r = await fetch('/api/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  let d = {};
+  try { d = await r.json(); } catch {}
+  if (!r.ok) throw new Error(d.error || 'Gagal, coba lagi.');
+  return d;
 }
 
 // ---- TAB SWITCH ----
@@ -228,30 +231,6 @@ function clearMsg() {
   document.getElementById('form-success').style.display = 'none';
 }
 
-// ---- HELPERS ----
-async function sbGet(table, params) {
-  const r = await fetch(`${window.__SB_URL}/rest/v1/${table}?${params}`, {
-    headers: { apikey: window.__SB_KEY, Authorization: `Bearer ${window.__SB_KEY}` }
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
-
-async function sbPost(table, body) {
-  const r = await fetch(`${window.__SB_URL}/rest/v1/${table}`, {
-    method: 'POST',
-    headers: {
-      apikey: window.__SB_KEY,
-      Authorization: `Bearer ${window.__SB_KEY}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=representation'
-    },
-    body: JSON.stringify(body)
-  });
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
-
 // ---- LOGIN ----
 async function doLogin() {
   const username = document.getElementById('inp-user').value.trim();
@@ -265,10 +244,9 @@ async function doLogin() {
   btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px;margin-right:6px"></span> Memuat...';
 
   try {
-    await initConfig();
-    const rows = await sbGet('users', `username=eq.${encodeURIComponent(username)}&password=eq.${encodeURIComponent(password)}&select=id,username,nama_toko`);
-    if (!rows || rows.length === 0) throw new Error('Username atau password salah.');
-    localStorage.setItem('crm_user', JSON.stringify(rows[0]));
+    const d = await authCall({ action: 'login', username, password });
+    try { sessionStorage.clear(); } catch {}
+    localStorage.setItem('crm_user', JSON.stringify({ ...d.user, token: d.token }));
     window.location.href = 'dashboard.html';
   } catch(e) {
     showErr(e.message || 'Login gagal.');
@@ -295,20 +273,7 @@ async function doDaftar() {
   btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px;margin-right:6px"></span> Mendaftar...';
 
   try {
-    await initConfig();
-
-    // Cek username sudah ada belum
-    const existing = await sbGet('users', `username=eq.${encodeURIComponent(user)}&select=id`);
-    if (existing && existing.length > 0) throw new Error('Username sudah dipakai, coba username lain.');
-
-    // Insert user baru
-    const created = await sbPost('users', {
-      username: user,
-      password: pass,
-      nama_toko: nama,
-    });
-
-    if (!created || !created[0]) throw new Error('Gagal membuat akun.');
+    await authCall({ action: 'register', username: user, password: pass, nama_toko: nama });
 
     showSuccess('Akun berhasil dibuat! Silakan login.');
     // Auto-fill username di form login
@@ -333,7 +298,7 @@ document.addEventListener('keydown', e => {
 // Check already logged in
 try {
   const u = JSON.parse(localStorage.getItem('crm_user') || 'null');
-  if (u) window.location.href = 'dashboard.html';
+  if (u && u.token) window.location.href = 'dashboard.html';
 } catch {}
 </script>
 </body>

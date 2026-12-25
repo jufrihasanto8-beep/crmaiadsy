@@ -20,6 +20,20 @@ async function sb(table, params = '', opts = {}) {
   try { return JSON.parse(txt); } catch { return txt; }
 }
 
+// Supabase/PostgREST maksimal 1000 baris per request (limit=50000 tetap dipotong 1000)
+// → ambil per halaman supaya cek dobel & daftar customer lengkap.
+const PAGE = 1000;
+async function sbAll(table, params = '') {
+  let all = [];
+  for (let page = 0; page < 200; page++) {
+    const rows = await sb(table, `${params}${params ? '&' : ''}limit=${PAGE}&offset=${page * PAGE}`);
+    if (!Array.isArray(rows)) return rows;
+    all = all.concat(rows);
+    if (rows.length < PAGE) break;
+  }
+  return all;
+}
+
 function normalizePhone(p) {
   if (!p) return '';
   p = String(p).replace(/\D/g, '');
@@ -46,13 +60,16 @@ function makeDedupOrder(customerId, ruleName, productId, orderId) {
 function isLegacyKey(dk) { return !!dk && !dk.includes(':o:'); }
 function roDate(o) { return o.created_at ? String(o.created_at).slice(0, 10) : null; }
 
+import { requireUser } from './_lib/auth';
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
-  const { user_id, product_id, rule_id } = req.body || {};
-  if (!user_id) return res.status(400).json({ error: 'user_id required' });
+  const user_id = requireUser(req, res); // user_id dari sesi login, bukan dari body
+  if (!user_id) return;
+  const { product_id, rule_id } = req.body || {};
 
   try {
     // 1. Rules pelanggan aktif
@@ -63,18 +80,18 @@ export default async function handler(req, res) {
     if (!rules.length) return res.json({ created: 0, skipped: 0, message: 'Tidak ada rule pelanggan aktif' });
 
     // 2. Repeat orders yang sudah dikirim
-    let orderQ = `user_id=eq.${user_id}&status=in.(dikirim,selesai)&select=*&order=created_at.desc&limit=2000`;
+    let orderQ = `user_id=eq.${user_id}&status=in.(dikirim,selesai)&select=*&order=created_at.desc,id.asc`;
     if (product_id) orderQ += `&product_id=eq.${product_id}`;
-    const repeatOrders = await sb('repeat_orders', orderQ);
+    const repeatOrders = await sbAll('repeat_orders', orderQ);
     if (!repeatOrders.length) return res.json({ created: 0, skipped: 0, message: 'Tidak ada repeat order yang sudah dikirim' });
 
     // 3. Customers & products (limit=10000, Supabase default cuma 1000!)
     const [customers, products, csOrders] = await Promise.all([
-      sb('customers', `user_id=eq.${user_id}&select=id,wa_number,product_id&limit=10000`),
+      sbAll('customers', `user_id=eq.${user_id}&select=id,wa_number,product_id&order=id.asc`),
       sb('products', `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari&limit=1000`),
       // Order dari CS (tabel orders) — kalau customer beli lagi lewat CS setelah repeat order,
       // reminder reorder siklus repeat ini tidak perlu (diurus generate-schedules)
-      sb('orders', `user_id=eq.${user_id}&select=nomer_hp,product_id,tanggal,created_at,nomer_resi&order=created_at.desc&limit=5000`).catch(() => [])
+      sbAll('orders', `user_id=eq.${user_id}&select=nomer_hp,product_id,tanggal,created_at,nomer_resi&order=created_at.desc,id.asc`).catch(() => [])
     ]);
     const productMap = {};
     products.forEach(p => { productMap[p.id] = p; });
@@ -86,13 +103,13 @@ export default async function handler(req, res) {
     let hasDedupCol = false;
     let existRows = [];
     try {
-      existRows = await sb('followup_schedule_pelanggan',
-        `user_id=eq.${user_id}&select=id,dedup_key,customer_id,rule_nama,product_id,scheduled_date,status&limit=50000`);
+      existRows = await sbAll('followup_schedule_pelanggan',
+        `user_id=eq.${user_id}&select=id,dedup_key,customer_id,rule_nama,product_id,scheduled_date,status&order=id.asc`);
       existKeys = new Set(existRows.map(e => e.dedup_key).filter(Boolean));
       hasDedupCol = true;
     } catch {
-      existRows = await sb('followup_schedule_pelanggan',
-        `user_id=eq.${user_id}&select=id,customer_id,rule_nama,product_id,scheduled_date,status&limit=50000`);
+      existRows = await sbAll('followup_schedule_pelanggan',
+        `user_id=eq.${user_id}&select=id,customer_id,rule_nama,product_id,scheduled_date,status&order=id.asc`);
       existKeys = new Set(existRows.map(e => makeDedup(e.customer_id, e.rule_nama, e.product_id)));
     }
 
@@ -151,8 +168,8 @@ export default async function handler(req, res) {
     }
 
     // 4a. Existing pending untuk auto-skip
-    const existPending = await sb('followup_schedule_pelanggan',
-      `user_id=eq.${user_id}&status=eq.pending&select=id,customer_id,rule_id&limit=10000`);
+    const existPending = await sbAll('followup_schedule_pelanggan',
+      `user_id=eq.${user_id}&status=eq.pending&select=id,customer_id,rule_id&order=id.asc`);
 
     const today = new Date().toISOString().slice(0, 10);
     const toInsert = [];
@@ -273,14 +290,26 @@ export default async function handler(req, res) {
       });
     }
 
-    // 7. Insert batch — dedup_key UNIQUE constraint prevents doubles
-    let created = 0;
+    // 7. Insert batch. Cek dobel utama = existKeys (sekarang lengkap, semua halaman).
+    // Kalau satu batch ditolak DB (mis. satu baris bentrok UNIQUE), jangan gagalkan semua:
+    // coba satu per satu, yang bentrok dilewati.
+    let created = 0, insertFailed = 0;
     for (let i = 0; i < toInsert.length; i += 200) {
-      await sb('followup_schedule_pelanggan', '', {
-        method: 'POST', prefer: 'return=minimal,resolution=ignore-duplicates',
-        body: toInsert.slice(i, i + 200)
-      });
-      created += Math.min(200, toInsert.length - i);
+      const batch = toInsert.slice(i, i + 200);
+      try {
+        await sb('followup_schedule_pelanggan', '', {
+          method: 'POST', prefer: 'return=minimal', body: batch
+        });
+        created += batch.length;
+      } catch (e) {
+        console.warn('[generate-schedules-pelanggan] batch insert error:', e.message);
+        for (const row of batch) {
+          try {
+            await sb('followup_schedule_pelanggan', '', { method: 'POST', prefer: 'return=minimal', body: row });
+            created++;
+          } catch { insertFailed++; }
+        }
+      }
     }
 
     // 8. Batalkan reminder reorder pending dari siklus lama
@@ -299,7 +328,7 @@ export default async function handler(req, res) {
 
     const skipped = Object.values(skipReasons).reduce((a, b) => a + b, 0);
     return res.json({
-      created, skipped, reorder_lama_dibatalkan: staleCancelled,
+      created, skipped, insert_dilewati: insertFailed, reorder_lama_dibatalkan: staleCancelled,
       repeat_orders_total: repeatOrders.length,
       rules_count: rules.length,
       skip_reasons: skipReasons

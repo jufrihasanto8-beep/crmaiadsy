@@ -661,6 +661,7 @@ body.light .cm-input::placeholder{color:#94a3b8}
   </div><!-- /content-area -->
 </div><!-- /main -->
 
+<script src="js/auth-fetch.js"></script>
 <script src="js/app.js"></script>
 <script src="js/prod-switcher.js"></script>
 <script>
@@ -723,7 +724,7 @@ function showToast(m, dur=2500) {
 
 // ── Init UI ─────────────────────────────────────────────
 const user = getUser();
-if (!user) { window.location.href = 'login.html'; }
+if (!user || !user.token) { localStorage.removeItem('crm_user'); window.location.href = 'login.html'; }
 
 renderSidebar('dashboard');
 
@@ -883,9 +884,7 @@ async function renderInbox() {
     custs.forEach(c => custMapCache[c.id] = c);
   }
 
-  const lastMsgs = await Promise.all(convs.map(c =>
-    _sbGet('conv_messages', `?conversation_id=eq.${c.id}&order=created_at.desc&limit=1`)
-  ));
+  const lastMsgs = await getLastMsgs(convs);
 
   el.innerHTML = convs.map((conv, i) => {
     const cust    = custMapCache[conv.customer_id] || {};
@@ -1140,6 +1139,35 @@ async function editWAMsg(msgId, wamid, btn) {
 function autoResize(el) { el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,100)+'px'; }
 function handleKey(e) { if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg();} }
 
+/* ── PREVIEW PESAN TERAKHIR (inbox) ──
+   Dulu tiap poll (5 detik) = 1 request per percakapan (sampai 300). Sekarang:
+   hanya percakapan yang berubah (last_msg_at beda) yang diambil ulang, dan
+   diambil berkelompok 50 percakapan per request. */
+const _lastMsgCache = {};
+async function getLastMsgs(convs) {
+  const keyOf = c => String(c.last_msg_at || c.updated_at || '');
+  const need = convs.filter(c => !_lastMsgCache[c.id] || _lastMsgCache[c.id].key !== keyOf(c));
+  for (let i = 0; i < need.length; i += 50) {
+    const chunk = need.slice(i, i + 50);
+    const rows = await _sbGet('conv_messages',
+      `?conversation_id=in.(${chunk.map(c => c.id).join(',')})&select=conversation_id,isi,created_at&order=created_at.desc&limit=500`
+    ).catch(() => []);
+    const latest = {};
+    for (const m of rows) if (!latest[m.conversation_id]) latest[m.conversation_id] = m;
+    const missing = chunk.filter(c => !latest[c.id]);
+    // Percakapan yang tidak terambil di batch (pesannya tenggelam) → ambil satu per satu, maks 6 sekaligus
+    for (let j = 0; j < missing.length; j += 6) {
+      const part = missing.slice(j, j + 6);
+      const res = await Promise.all(part.map(c =>
+        _sbGet('conv_messages', `?conversation_id=eq.${c.id}&select=conversation_id,isi,created_at&order=created_at.desc&limit=1`).catch(() => [])
+      ));
+      part.forEach((c, k) => { if (res[k]?.[0]) latest[c.id] = res[k][0]; });
+    }
+    chunk.forEach(c => { _lastMsgCache[c.id] = { key: keyOf(c), msg: latest[c.id] || null }; });
+  }
+  return convs.map(c => (_lastMsgCache[c.id]?.msg ? [_lastMsgCache[c.id].msg] : []));
+}
+
 /* ── SEND MESSAGE ── */
 let _sending = false;
 async function sendMsg() {
@@ -1154,15 +1182,24 @@ async function sendMsg() {
   document.getElementById('ai-suggest-box').style.display = 'none';
 
   try {
-    const saved = await _sbPost('conv_messages', { conversation_id: activeConvId, role: 'cs', isi: text });
+    // Kirim dulu lewat nomor WA produk percakapan ini (dulu selalu pakai session user),
+    // baru disimpan kalau benar-benar terkirim.
+    const r = await fetch(`${PROXY}?path=${encodeURIComponent('/send')}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: activeSessionId || userId, wa_number: activeCustomer.reply_jid || activeCustomer.wa_number, message: text, is_outbound: true }),
+    });
+    let d = {};
+    try { d = await r.json(); } catch {}
+    if (!r.ok || (!d.success && !d.ok)) throw new Error(d.error || `HTTP ${r.status}`);
+    const saved = await _sbPost('conv_messages', { conversation_id: activeConvId, role: 'cs', isi: text, ...(d.wamid ? { wamid: d.wamid } : {}) });
     const sentAt = saved?.[0]?.created_at || new Date().toISOString();
     if (sentAt > (lastMsgTimestamp || '')) lastMsgTimestamp = sentAt;
     appendBubble('bot', text, true, sentAt, 'cs');
-    await fetch(`${PROXY}?path=${encodeURIComponent('/send')}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: userId, wa_number: activeCustomer.reply_jid || activeCustomer.wa_number, message: text, is_outbound: true }),
-    });
-  } catch(e) { showToast('Gagal kirim pesan: '+e.message); }
+    delete _lastMsgCache[activeConvId]; // preview inbox ikut pesan baru
+  } catch(e) {
+    input.value = text; autoResize(input); // kembalikan teks supaya bisa dikirim ulang
+    showToast('Gagal kirim pesan: '+e.message);
+  }
   finally { _sending = false; }
 }
 
@@ -1360,7 +1397,14 @@ function toggleWA()  { showToast('WA dikelola otomatis via Baileys'); }
 /* ── POLLING ── */
 let lastMsgTimestamp = null;
 
+let _polling = false;
+let _lastStatsAt = 0;
 async function poll() {
+  if (_polling) return; // jangan tumpuk kalau poll sebelumnya belum selesai
+  _polling = true;
+  try { await pollOnce(); } finally { _polling = false; }
+}
+async function pollOnce() {
   if (activeConvId) {
     try {
       const query = lastMsgTimestamp
@@ -1383,7 +1427,11 @@ async function poll() {
     } catch(e) { console.error('poll error:', e.message); }
   }
   await renderInbox().catch(()=>{});
-  await loadStats().catch(()=>{});
+  // Statistik berat (semua pesan AI) → cukup tiap 60 detik, bukan tiap 5 detik
+  if (Date.now() - _lastStatsAt > 60000) {
+    _lastStatsAt = Date.now();
+    await loadStats().catch(()=>{});
+  }
 }
 
 /* ── REPEAT ORDER MODAL ── */

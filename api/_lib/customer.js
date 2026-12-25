@@ -184,8 +184,12 @@ async function getContextMessages(conversationId, afterTimestamp = null, limit =
     }
   }
 
-  // Harus mulai dari 'user'
-  if (result.length && result[0].role === 'assistant') result.shift();
+  // Harus mulai dari 'user'. Dulu pesan pertama dari kita (biasanya pesan FU) dibuang,
+  // jadi AI tidak tahu pertanyaan apa yang sedang dijawab customer ("sudah kak").
+  // Sekarang diawali catatan sistem supaya pesan FU tetap terbaca AI.
+  if (result.length && result[0].role === 'assistant') {
+    result.unshift({ role: 'user', content: '[SISTEM: Percakapan dimulai dari pesan kita (CS) di bawah ini. Customer belum menulis apa pun sebelumnya.]' });
+  }
   // Harus diakhiri 'user'
   while (result.length && result[result.length - 1].role === 'assistant') result.pop();
 
