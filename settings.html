@@ -425,7 +425,7 @@ function saveAccount() {
 
 // ── WA CONNECT ──────────────────────────────────────────
 const BAILEYS_PROXY  = '/api/baileys-proxy';
-const BAILEYS_SECRET = 'adsysukses2026';
+const BAILEYS_SECRET = 'crmadsy2026secret';
 let waUserId = null;
 let waPollInterval = null;
 let activeQRSession = null;
@@ -465,7 +465,7 @@ async function loadWAStatus() {
     const dotCls = `dot-${status.status || 'not_found'}`;
     const statusLabel = { connected:'✅ Terhubung', connecting:'🔄 Menghubungkan...', qr_ready:'📷 Menunggu scan QR', reconnecting:'🔄 Reconnecting...', logged_out:'❌ Logged out', not_found:'Belum terhubung' }[status.status] || 'Belum terhubung';
 
-    return `<div style="background:#161b22;border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:16px;margin-bottom:12px">
+    return `<div data-wa-card="${sid||p.id}" style="background:#161b22;border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:16px;margin-bottom:12px">
       <div style="display:flex;align-items:center;gap:12px">
         <div style="width:44px;height:44px;border-radius:10px;background:${color};display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;color:#fff;flex-shrink:0">${ini(p.nama)}</div>
         <div style="flex:1;min-width:0">
@@ -502,10 +502,25 @@ async function startQR(sessionId, prodNama, prodId) {
       sessionId = waUserId;
     }
   }
+  // Kalau ada QR aktif sebelumnya, cancel dulu
+  if (activeQRSession) await cancelQR();
+
   activeQRSession = sessionId;
+
+  // Tampilkan QR area & scroll ke posisinya
   document.getElementById('wa-qr-prod-label').textContent = prodNama || 'Produk';
-  document.getElementById('wa-qr-area').style.display = 'block';
+  const qrArea = document.getElementById('wa-qr-area');
+  qrArea.style.display = 'block';
+
+  // Pindahkan QR area ke bawah card produk yang diklik
+  const clickedBtn = event?.target;
+  const parentCard = clickedBtn?.closest('[data-wa-card]');
+  if (parentCard) {
+    parentCard.after(qrArea);
+  }
   document.getElementById('wa-qr-container').innerHTML = `<div style="font-size:36px;margin-bottom:8px">⏳</div><div style="color:#64748b;font-size:13px">Memulai sesi...</div>`;
+  // Scroll QR area ke view
+  setTimeout(() => qrArea.scrollIntoView({ behavior: 'smooth', block: 'center' }), 200);
   try {
     await baileysFetch(`/session/start`, {
       method: 'POST',
@@ -557,8 +572,18 @@ async function loadWAQR() {
   }
 }
 
-function cancelQR() {
+async function cancelQR() {
   if (waPollInterval) { clearInterval(waPollInterval); waPollInterval = null; }
+  // Stop session di VPS biar worker gak nunggu QR terus
+  if (activeQRSession) {
+    try {
+      await baileysFetch(`/session/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: BAILEYS_SECRET, session_id: activeQRSession }),
+      });
+    } catch(e) {}
+  }
   document.getElementById('wa-qr-area').style.display = 'none';
   activeQRSession = null;
   loadWAStatus();
