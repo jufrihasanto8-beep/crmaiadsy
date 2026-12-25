@@ -211,7 +211,7 @@ async function loadUndell() {
       `&or=(fu_undell_count.gt.0,status_resi.eq.BERMASALAH)` +
       prodQ +
       `&select=id,nama_customer,nomer_resi,ekspedisi,status_resi,cs,fu_undell_count,internal_alert_count,created_at,nomer_hp,product_id` +
-      `&order=created_at.desc&limit=1000`
+      `&order=created_at.desc`
     );
     allOrders = orders;
     // Reset halaman semua kolom saat data baru dimuat
