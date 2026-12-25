@@ -114,7 +114,6 @@ body.light .bot-online{background:rgba(34,197,94,.06)}
       <div style="display:flex;gap:8px;align-items:center">
         <button class="btn btn-ghost" onclick="trackAllPending()" id="btn-track-all">🔄 Track Semua</button>
         <button class="btn btn-ghost" onclick="openImportModal()">📥 Import Excel</button>
-        <button class="btn btn-danger" onclick="deleteAll()" title="Hapus semua data order">🗑️ Hapus Semua</button>
         <button class="btn btn-primary" onclick="openAddModal()">+ Tambah</button>
       </div>
     </div>
@@ -503,29 +502,6 @@ async function deleteSelected() {
     await cleanOrphanCustomers(phones);
 
     toast(`✅ ${n} order berhasil dihapus`, 'success');
-    selectedIds.clear();
-    updateBulkBar();
-    await loadOrders();
-  } catch(e) {
-    toast('Gagal hapus: ' + e.message, 'error');
-  }
-}
-
-async function deleteAll() {
-  const total = allOrders.length;
-  if (!total) { toast('Tidak ada data untuk dihapus', 'info'); return; }
-  const prodId = window.__activeProductFilter;
-  const prodLabel = prodId ? 'produk ini' : 'semua produk';
-  const konfirmasi = prompt(`Ketik "HAPUS SEMUA" untuk menghapus ${total} order (${prodLabel}):`);
-  if (konfirmasi !== 'HAPUS SEMUA') { toast('Dibatalkan', 'info'); return; }
-  try {
-    // Hapus orders — hanya produk yang aktif, bukan semua
-    const prodQ = prodId ? `&product_id=eq.${prodId}` : '';
-    await sbDelete('orders', `user_id=eq.${currentUser.id}${prodQ}`);
-    await sbDelete('customers',
-      `user_id=eq.${currentUser.id}&source=eq.import${prodQ}`
-    ).catch(() => {});
-    toast(`✅ ${total} order berhasil dihapus`, 'success');
     selectedIds.clear();
     updateBulkBar();
     await loadOrders();
