@@ -471,6 +471,7 @@ async function doSendFU() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        session_id: sessionId,
         wa_number: sendWaNum,
         message: imgUrl ? undefined : pesan,
         image_url: imgUrl || undefined,

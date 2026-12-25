@@ -1155,15 +1155,23 @@ async function sendMsg() {
   document.getElementById('ai-suggest-box').style.display = 'none';
 
   try {
-    const saved = await _sbPost('conv_messages', { conversation_id: activeConvId, role: 'cs', isi: text });
+    // Kirim dulu lewat nomor WA produk percakapan ini (dulu selalu pakai session user),
+    // baru disimpan kalau benar-benar terkirim.
+    const r = await fetch(`${PROXY}?path=${encodeURIComponent('/send')}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: activeSessionId || userId, wa_number: activeCustomer.reply_jid || activeCustomer.wa_number, message: text, is_outbound: true }),
+    });
+    let d = {};
+    try { d = await r.json(); } catch {}
+    if (!r.ok || (!d.success && !d.ok)) throw new Error(d.error || `HTTP ${r.status}`);
+    const saved = await _sbPost('conv_messages', { conversation_id: activeConvId, role: 'cs', isi: text, ...(d.wamid ? { wamid: d.wamid } : {}) });
     const sentAt = saved?.[0]?.created_at || new Date().toISOString();
     if (sentAt > (lastMsgTimestamp || '')) lastMsgTimestamp = sentAt;
     appendBubble('bot', text, true, sentAt, 'cs');
-    await fetch(`${PROXY}?path=${encodeURIComponent('/send')}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: userId, wa_number: activeCustomer.reply_jid || activeCustomer.wa_number, message: text, is_outbound: true }),
-    });
-  } catch(e) { showToast('Gagal kirim pesan: '+e.message); }
+  } catch(e) {
+    input.value = text; autoResize(input); // kembalikan teks supaya bisa dikirim ulang
+    showToast('Gagal kirim pesan: '+e.message);
+  }
   finally { _sending = false; }
 }
 

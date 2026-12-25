@@ -168,13 +168,29 @@ async function init() {
 async function loadCustomers() {
   const prodId = window.__activeProductFilter;
   const prodQ  = prodId ? `&product_id=eq.${prodId}` : '';
-  allCustomers = await sbGet('customers', `user_id=eq.${userId}${prodQ}&select=id,nama,wa_number,status,product_id`);
+  allCustomers = await sbGet('customers', `user_id=eq.${userId}${prodQ}&select=id,nama,wa_number,status,product_id,fu_status`);
 }
 
+function normHP(wa) {
+  let hp = String(wa || '').split('@')[0].replace(/\D/g, '');
+  if (!hp) return '';
+  if (hp.startsWith('0')) hp = '62' + hp.slice(1);
+  if (!hp.startsWith('62')) hp = '62' + hp;
+  return hp;
+}
+
+// Target broadcast: tanpa customer blacklist, tanpa nomor kosong, 1 nomor = 1 pesan
 function getTargetCustomers() {
   const status = document.getElementById('bc-target').value;
-  if (!status) return allCustomers;
-  return allCustomers.filter(c => c.status === status);
+  const seen = new Set();
+  return allCustomers.filter(c => {
+    if (status && c.status !== status) return false;
+    if (c.fu_status === 'blacklist') return false;
+    const hp = normHP(c.wa_number);
+    if (!hp || seen.has(hp)) return false;
+    seen.add(hp);
+    return true;
+  });
 }
 
 function updatePreview() {
@@ -204,28 +220,34 @@ async function sendBroadcast() {
   btn.disabled = true; btn.textContent = 'Mengirim...';
   document.getElementById('send-progress').style.display = 'block';
 
-  const sessionId = getSessionId();
-  if (!sessionId) {
+  // Tiap customer dikirim dari nomor WA produknya sendiri (dulu: mode "semua produk"
+  // mengirim semua dari nomor produk pertama).
+  const fallbackSession = getSessionId();
+  const missingSession = targets.filter(c => !sessionForCustomer(c, fallbackSession));
+  if (missingSession.length === targets.length) {
     toast('WA session belum ada — hubungkan WA di Pengaturan dulu', 'error');
     isSending = false; btn.disabled = false; btn.textContent = '📣 Kirim Broadcast';
+    document.getElementById('send-progress').style.display = 'none';
     return;
   }
 
-  let sent = 0;
+  let sent = 0, failed = 0, done = 0;
   for (const c of targets) {
-    document.getElementById('progress-label').textContent = `Mengirim ke ${c.nama||c.wa_number}... (${sent+1}/${targets.length})`;
-    document.getElementById('progress-fill').style.width = ((sent/targets.length)*100) + '%';
+    document.getElementById('progress-label').textContent = `Mengirim ke ${c.nama||c.wa_number}... (${done+1}/${targets.length})`;
+    document.getElementById('progress-fill').style.width = ((done/targets.length)*100) + '%';
+    done++;
+    const sessionId = sessionForCustomer(c, fallbackSession);
+    if (!sessionId) { failed++; continue; }
     try {
-      const waNum = String(c.wa_number||'').split('@')[0].replace(/\D/g,'');
-      if (waNum) {
-        await fetch(`/api/baileys-proxy?path=${encodeURIComponent('/send')}&session_id=${encodeURIComponent(sessionId)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ wa_number: waNum, message, is_outbound: true }),
-        });
-      }
-      sent++;
-    } catch {}
+      const r = await fetch(`/api/baileys-proxy?path=${encodeURIComponent('/send')}&session_id=${encodeURIComponent(sessionId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId, wa_number: normHP(c.wa_number), message, is_outbound: true }),
+      });
+      let d = {};
+      try { d = await r.json(); } catch {}
+      if (r.ok && (d.success || d.ok)) sent++; else failed++;
+    } catch { failed++; }
     await new Promise(r => setTimeout(r, 1500));
   }
 
@@ -239,13 +261,19 @@ async function sendBroadcast() {
   } catch {}
 
   document.getElementById('progress-fill').style.width = '100%';
-  document.getElementById('progress-label').textContent = `Selesai! Terkirim ke ${sent} dari ${targets.length} customer`;
-  toast(`Broadcast selesai — ${sent}/${targets.length} terkirim`, 'ok');
+  document.getElementById('progress-label').textContent = `Selesai! Terkirim ke ${sent} dari ${targets.length} customer${failed ? ` (${failed} gagal)` : ''}`;
+  toast(`Broadcast selesai — ${sent}/${targets.length} terkirim${failed ? `, ${failed} gagal` : ''}`, failed ? 'error' : 'ok');
 
   isSending = false;
   btn.disabled = false; btn.textContent = '📣 Kirim Broadcast';
   setTimeout(() => { document.getElementById('send-progress').style.display='none'; }, 5000);
   await loadHistory();
+}
+
+function sessionForCustomer(c, fallback) {
+  const prods = window.__userProducts || [];
+  const prod = c.product_id ? prods.find(p => p.id === c.product_id) : null;
+  return prod?.wa_session_id || fallback || '';
 }
 
 function getSessionId() {
@@ -275,9 +303,11 @@ async function sendTest() {
     const r = await fetch(`/api/baileys-proxy?path=${encodeURIComponent('/send')}&session_id=${encodeURIComponent(sessionId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wa_number: hp, message }),
+      body: JSON.stringify({ session_id: sessionId, wa_number: hp, message }),
     });
-    if (r.ok) {
+    let d = {};
+    try { d = await r.clone().json(); } catch {}
+    if (r.ok && (d.success || d.ok)) {
       status.textContent = `✅ Test berhasil dikirim ke ${raw}`; status.style.color='#22c55e';
     } else {
       const err = await r.text();

@@ -1030,6 +1030,12 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
       : `[${messageType}]`);
     const savedMsg = await saveMessage(conversation.id, 'customer', msgText, msgId);
     const savedMsgId = savedMsg?.[0]?.id;
+    // Pesan yang sama sudah disimpan request lain (webhook dikirim ulang / 2 instance) →
+    // request itu yang membalas. Dulu tetap lanjut ke AI → pelanggan dapat 2 balasan.
+    if (msgId && !savedMsgId) {
+      console.log(`[dedup] msg_id ${msgId} sudah disimpan request lain, skip balas`);
+      return res.status(200).json({ ok: true, skipped: 'duplicate_msgid_race' });
+    }
 
     // Log objeksi closing — hanya kalau customer sudah pernah tunjukkan intent beli (close_intent_at set)
     // Supaya pesan casual yang kebetulan match pattern tidak ikut terhitung
@@ -1481,12 +1487,12 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
           const totalStr   = total ? `Rp ${total.toLocaleString('id-ID')}` : '-';
           const rekap = `*Nama:* ${customer.nama || wa_number}\n*No HP:* ${wa_number}\n*Alamat Lengkap:* ${alamatStr || '-'}\n\n*Produk:* ${product?.nama || '-'}\n*Jumlah Pesanan:* ${qty} pcs\n*Pembayaran:* ${bayarLabel}\n*Total Pembayaran:* ${totalStr}\n\nTerima kasih kak sudah berbelanja lagi 😊🙏\nPesanan akan segera kami proses ya kak!`;
 
-          await sendWA(waSession, wa_number, rekap, true).catch(e => {
-            console.error('[REPEAT_ORDER] Gagal kirim rekap:', e.message);
+          const rekapTerkirim = await sendWA(waSession, reply_jid || wa_number, rekap, true).then(() => true).catch(e => {
+            console.error('[REPEAT_ORDER] Gagal kirim rekap:', e.message); return false;
           });
 
           // Log rekap ke conv_messages
-          await sbPost('conv_messages', {
+          if (rekapTerkirim) await sbPost('conv_messages', {
             conversation_id: conversation.id,
             isi: rekap,
             role: 'ai',
@@ -1558,8 +1564,10 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
               pesanGantiKurir = `Kurir "${ekspedisiDiminta}" tidak tersedia ke alamat kak. Ini pilihan yang ada:\n\n${listKurir}\n\nMau pakai yang mana kak? 😊`;
             }
             await new Promise(r => setTimeout(r, 800));
-            const { wamid: wOngkir } = await sendWA(waSession, reply_jid, pesanGantiKurir).catch(() => ({}));
-            await saveMessage(conversation.id, 'ai', pesanGantiKurir, wOngkir);
+            const kirimOngkir = await sendWA(waSession, reply_jid, pesanGantiKurir).catch(e => {
+              console.error('[CEK_ONGKIR] Gagal kirim:', e.message); return null;
+            });
+            if (kirimOngkir) await saveMessage(conversation.id, 'ai', pesanGantiKurir, kirimOngkir.wamid);
           }
         }
       } catch(e) {
@@ -1590,7 +1598,15 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     if (tanyaFoto) console.log(`[FOTO] adaGambar=${!!adaGambarProduk} url=${adaGambarProduk||'null'}`);
 
     // Kirim teks reply dulu — capture wamid untuk fitur edit/hapus
-    const { wamid: wamid_reply } = await sendWA(waSession, reply_jid, reply).catch(()=>({}));
+    let wamid_reply = null;
+    try {
+      ({ wamid: wamid_reply } = await sendWA(waSession, reply_jid, reply) || {});
+    } catch (e) {
+      // Jangan dicatat sebagai pesan terkirim: inbox tetap menunjukkan pesan customer belum dibalas
+      console.error(`[send] Gagal kirim balasan ke ${wa_number}:`, e.message);
+      await sbPatch('conversations', `?id=eq.${conversation.id}`, { last_msg_at: new Date().toISOString() }).catch(() => {});
+      return res.status(200).json({ ok: false, error: 'send_failed' });
+    }
     await saveMessage(conversation.id, 'ai', reply, wamid_reply);
 
     // Update last_msg_at agar inbox refresh & sort benar

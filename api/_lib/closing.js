@@ -93,8 +93,21 @@ async function loadClosingInsights(userId) {
 
 /* ── SMART TIMING — LEARN RESPONSE TIME ──────────────────── */
 async function learnResponseTime(conversation, customerId) {
-  // Hanya pelajari dari conversation yang sumber FU
-  if (conversation.sumber !== 'fu') return;
+  // Customer membalas → counter "tidak balas" di-reset di SEMUA percakapan.
+  // Dulu hanya percakapan bersumber 'fu': FU yang menempel ke percakapan lama
+  // (inbound/form/ctwa) tidak pernah me-reset → customer aktif dicap tidak_responsif.
+  // Jam balas tetap hanya dipelajari kalau percakapan ini memang sedang dibalas dari FU.
+  const dariFU = conversation.sumber === 'fu' || !!conversation.state?.fu_sent_at;
+  if (!dariFU) {
+    const rows = await sbGet('customers', `?id=eq.${customerId}&select=fu_no_reply_count,fu_status`);
+    const c = rows[0];
+    if (!c) return;
+    const upd = {};
+    if (c.fu_no_reply_count) upd.fu_no_reply_count = 0;
+    if (c.fu_status === 'tidak_responsif') upd.fu_status = 'aktif';
+    if (Object.keys(upd).length) await sbPatch('customers', `?id=eq.${customerId}`, upd).catch(() => {});
+    return;
+  }
 
   // Jam sekarang dalam WIB (float, e.g. 11.83 = 11:50)
   const now = new Date();
