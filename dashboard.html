@@ -661,6 +661,7 @@ body.light .cm-input::placeholder{color:#94a3b8}
   </div><!-- /content-area -->
 </div><!-- /main -->
 
+<script src="js/auth-fetch.js"></script>
 <script src="js/app.js"></script>
 <script src="js/prod-switcher.js"></script>
 <script>
@@ -723,7 +724,7 @@ function showToast(m, dur=2500) {
 
 // ── Init UI ─────────────────────────────────────────────
 const user = getUser();
-if (!user) { window.location.href = 'login.html'; }
+if (!user || !user.token) { localStorage.removeItem('crm_user'); window.location.href = 'login.html'; }
 
 renderSidebar('dashboard');
 

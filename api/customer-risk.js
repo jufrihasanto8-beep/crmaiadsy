@@ -3,6 +3,7 @@
  * Cek RTS history + wilayah rawan retur dari Validasiorder DB
  */
 
+const { getAuthUser, isCron } = require('./_lib/auth');
 const VALIDASI_URL = process.env.VALIDASI_SUPABASE_URL;
 const VALIDASI_KEY = process.env.VALIDASI_SUPABASE_KEY;
 
@@ -31,6 +32,10 @@ module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'GET') return res.status(405).end();
+  if (!getAuthUser(req) && !isCron(req)) {
+    res.setHeader('x-crm-auth', 'invalid');
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
 
   const { wa_number, wilayah } = req.query;
   if (!wa_number) return res.status(400).json({ error: 'wa_number wajib' });

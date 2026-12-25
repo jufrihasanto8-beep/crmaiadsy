@@ -30,12 +30,16 @@ function normalizePhone(p) {
   return p;
 }
 
+import { requireUser } from './_lib/auth';
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
-  const { action, user_id, rows } = req.body || {};
+  const user_id = requireUser(req, res); // user_id dari sesi login, bukan dari body
+  if (!user_id) return;
+  const { action, rows } = req.body || {};
 
   try {
     // ---- IMPORT ROWS (dari frontend setelah parse Excel) ----

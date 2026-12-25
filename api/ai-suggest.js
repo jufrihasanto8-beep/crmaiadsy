@@ -1,6 +1,7 @@
 /**
  * AI Suggest Reply — dipanggil dari dashboard untuk generate saran balasan
  */
+const { getAuthUser, isCron } = require('./_lib/auth');
 const ANTHROPIC_KEY     = process.env.ANTHROPIC_KEY;
 const SUPABASE_URL      = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -136,6 +137,14 @@ module.exports = async function handler(req, res) {
   // Fallback parse kalau body belum di-parse Vercel
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch(e) {} }
+  // Wajib login dashboard, atau panggilan server (webhook) dengan CRON_SECRET.
+  const authUid = getAuthUser(req);
+  const fromServer = isCron(req);
+  if (!authUid && !fromServer) {
+    res.setHeader('x-crm-auth', 'invalid');
+    return res.status(401).json({ error: 'Sesi habis, silakan login ulang' });
+  }
+  if (authUid && body && typeof body === 'object') body.userId = authUid;
   const { action, messages, product, userId, hari, tipe } = body || {};
   console.log('[ai-suggest] action:', action, 'hari:', hari, 'body_type:', typeof req.body);
 

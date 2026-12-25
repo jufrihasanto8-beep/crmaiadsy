@@ -46,13 +46,16 @@ function makeDedupOrder(customerId, ruleName, productId, orderId) {
 function isLegacyKey(dk) { return !!dk && !dk.includes(':o:'); }
 function roDate(o) { return o.created_at ? String(o.created_at).slice(0, 10) : null; }
 
+import { requireUser } from './_lib/auth';
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
-  const { user_id, product_id, rule_id } = req.body || {};
-  if (!user_id) return res.status(400).json({ error: 'user_id required' });
+  const user_id = requireUser(req, res); // user_id dari sesi login, bukan dari body
+  if (!user_id) return;
+  const { product_id, rule_id } = req.body || {};
 
   try {
     // 1. Rules pelanggan aktif

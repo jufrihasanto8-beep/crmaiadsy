@@ -7,15 +7,14 @@
 
 const { trackShipment, trackPos } = require('../lib/mengantar');
 const { generateSchedules, sbAll } = require('./_lib/schedules');
+const { getAuthUser, safeEqual } = require('./_lib/auth');
 
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
 const CRON_SECRET = process.env.CRON_SECRET;
-// Terima secret dari TRACKING_WEBHOOK_SECRET (atau default lama kalau belum di-set)
-// dan juga WEBHOOK_SECRET, karena di Vercel yang ter-set baru WEBHOOK_SECRET.
+// Tidak ada nilai cadangan di kode (repo publik): secret wajib diset di env Vercel.
 const WEBHOOK_SECRETS = [
-  process.env.TRACKING_WEBHOOK_SECRET || 'adsy-crm-track-2026',
-  process.env.WEBHOOK_SECRET,
+  process.env.TRACKING_WEBHOOK_SECRET,
 ].filter(Boolean);
 
 // Buat jadwal FU langsung (tanpa HTTP ke /api/generate-schedules: fetch tanpa await
@@ -134,7 +133,7 @@ function normalizeCourier(raw) {
 // ── POST: webhook receiver dari akuisisitracking ─────────────────────────────
 async function handleWebhook(req, res) {
   const secret = req.headers['x-webhook-secret'];
-  if (!secret || !WEBHOOK_SECRETS.includes(secret)) {
+  if (!secret || !WEBHOOK_SECRETS.some(s => safeEqual(s, secret))) {
     return res.status(401).json({ error: 'Invalid secret' });
   }
 
@@ -305,6 +304,13 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method === 'POST') return handleWebhook(req, res);
   if (req.method === 'GET' && req.query && req.query.mode === 'cron') return handleCron(req, res);
-  if (req.method === 'GET')  return handleGet(req, res);
+  if (req.method === 'GET') {
+    // Cek resi satuan dari dashboard: wajib login
+    if (!getAuthUser(req)) {
+      res.setHeader('x-crm-auth', 'invalid');
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    return handleGet(req, res);
+  }
   return res.status(405).json({ error: 'Method not allowed' });
 };

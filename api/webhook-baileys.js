@@ -13,6 +13,7 @@ const { detectCloseIntent, detectObjeksi, loadClosingInsights, learnResponseTime
 const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require('./_lib/repeat-order');
 const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
 const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
+const { safeEqual } = require('./_lib/auth');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -709,8 +710,7 @@ module.exports = async function handler(req, res) {
     const body = req.body || {};
 
     // Verifikasi secret
-    console.log(`Secret check: body="${body.secret}" env="${WEBHOOK_SECRET}"`);
-    if (body.secret !== WEBHOOK_SECRET) {
+    if (!WEBHOOK_SECRET || typeof body.secret !== 'string' || !safeEqual(body.secret, WEBHOOK_SECRET)) {
       console.warn('Secret tidak valid — tidak cocok');
       return res.status(200).json({ ok: false, reason: 'invalid_secret' });
     }
@@ -1676,14 +1676,14 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
       const lastAnalyzed = product?.closing_insights_cache?.analyzed_at;
       const jamSejak = lastAnalyzed ? (Date.now() - new Date(lastAnalyzed).getTime()) / 3600000 : 999;
       if (jamSejak >= 24 && product?.id && userId) {
-        const baseUrl = process.env.VERCEL_URL
-          ? `https://${process.env.VERCEL_URL}`
-          : 'http://localhost:3000';
-        fetch(`${baseUrl}/api/ai-suggest`, {
+        // Pakai domain produksi (URL deployment diproteksi login Vercel) + CRON_SECRET
+        const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+        const baseUrl = host ? `https://${host}` : 'http://localhost:3000';
+        await fetchWithTimeout(`${baseUrl}/api/ai-suggest`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-cron-secret': process.env.CRON_SECRET || '' },
           body: JSON.stringify({ action: 'analyze-closing', userId, productId: product.id }),
-        }).catch(() => {});
+        }, 8000).catch(() => {});
         console.log(`[CLOSING-AI] Auto-analisis dipicu untuk produk ${product.id}`);
       }
     } catch(e) { /* silent */ }

@@ -8,7 +8,7 @@
 
 const SB_URL      = process.env.SUPABASE_URL;
 const SB_KEY      = process.env.SUPABASE_SERVICE_KEY;
-const CRON_SECRET = process.env.CRON_SECRET || 'crmadsy2026secret';
+import { getAuthUser, isCron } from './_lib/auth';
 const ANTHROPIC_KEY = process.env.ANTHROPIC_KEY;
 const ANTHROPIC_BASE = 'https://api.anthropic.com';
 const PROVIDER_BASE  = { mwapi: 'https://api.mwapi.dev', fableai: 'https://api.fableaiapi.com' };
@@ -235,15 +235,16 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).end();
 
-  // Auth: cron secret atau user via session
-  const cronSecret = req.headers['x-cron-secret'];
+  // Auth: cron (CRON_SECRET) boleh untuk user mana pun; dari dashboard wajib login
+  // dan user_id diambil dari sesi login.
   const { user_id, product_id: productId, limit = 30, force = false } = req.body || {};
-
-  if (cronSecret !== CRON_SECRET && !user_id) {
+  const authUid = getAuthUser(req);
+  if (!authUid && !isCron(req)) {
+    res.setHeader('x-crm-auth', 'invalid');
     return res.status(401).json({ error: 'Unauthorized' });
   }
 
-  const userId = user_id;
+  const userId = authUid || user_id;
   if (!userId) return res.status(400).json({ error: 'user_id required' });
 
   try {

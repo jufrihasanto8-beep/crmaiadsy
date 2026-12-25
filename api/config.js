@@ -1,12 +1,13 @@
-// api/config.js — expose env vars ke frontend (non-secret)
+// api/config.js — konfigurasi untuk halaman (tanpa rahasia).
+// Database diakses lewat /api/db (wajib login), bukan langsung ke Supabase,
+// jadi anon key tidak lagi dibagikan ke browser.
 export default function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
-    url:              process.env.SUPABASE_URL      || '',
-    supabase_url:     process.env.SUPABASE_URL      || '',
-    key:              process.env.SUPABASE_ANON_KEY || '',
-    anon_key:         process.env.SUPABASE_ANON_KEY || '',
-    supabase_anon_key:process.env.SUPABASE_ANON_KEY || '',
-    baileys_url:      process.env.BAILEYS_URL       || '',
+    url:               '/api/db',
+    supabase_url:      '/api/db',
+    key:               'via-proxy',
+    anon_key:          'via-proxy',
+    supabase_anon_key: 'via-proxy',
   });
 }

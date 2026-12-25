@@ -742,7 +742,7 @@ if (typeof process !== 'undefined' && process.argv[1] && process.argv[1].endsWit
   const args  = process.argv.slice(2);
   const mode  = (args.find(a => a.startsWith('--mode=')) || '').replace('--mode=', '') || 'followup';
   const force = args.includes('--force');
-  const req   = { method: 'POST', query: { mode, force: force ? 'true' : 'false' }, body: { mode, force }, headers: { 'x-cron-secret': process.env.CRON_SECRET || 'crmadsy2026secret' } };
+  const req   = { method: 'POST', query: { mode, force: force ? 'true' : 'false' }, body: { mode, force }, headers: { 'x-cron-secret': process.env.CRON_SECRET || '' } };
   const res   = {
     json:   (data) => { process.stdout.write(JSON.stringify(data) + '\n'); },
     status: (code) => ({ json: (data) => { process.stderr.write(JSON.stringify({ code, ...data }) + '\n'); } }),
