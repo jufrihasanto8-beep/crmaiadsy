@@ -884,9 +884,7 @@ async function renderInbox() {
     custs.forEach(c => custMapCache[c.id] = c);
   }
 
-  const lastMsgs = await Promise.all(convs.map(c =>
-    _sbGet('conv_messages', `?conversation_id=eq.${c.id}&order=created_at.desc&limit=1`)
-  ));
+  const lastMsgs = await getLastMsgs(convs);
 
   el.innerHTML = convs.map((conv, i) => {
     const cust    = custMapCache[conv.customer_id] || {};
@@ -1141,6 +1139,35 @@ async function editWAMsg(msgId, wamid, btn) {
 function autoResize(el) { el.style.height='auto'; el.style.height=Math.min(el.scrollHeight,100)+'px'; }
 function handleKey(e) { if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg();} }
 
+/* ── PREVIEW PESAN TERAKHIR (inbox) ──
+   Dulu tiap poll (5 detik) = 1 request per percakapan (sampai 300). Sekarang:
+   hanya percakapan yang berubah (last_msg_at beda) yang diambil ulang, dan
+   diambil berkelompok 50 percakapan per request. */
+const _lastMsgCache = {};
+async function getLastMsgs(convs) {
+  const keyOf = c => String(c.last_msg_at || c.updated_at || '');
+  const need = convs.filter(c => !_lastMsgCache[c.id] || _lastMsgCache[c.id].key !== keyOf(c));
+  for (let i = 0; i < need.length; i += 50) {
+    const chunk = need.slice(i, i + 50);
+    const rows = await _sbGet('conv_messages',
+      `?conversation_id=in.(${chunk.map(c => c.id).join(',')})&select=conversation_id,isi,created_at&order=created_at.desc&limit=500`
+    ).catch(() => []);
+    const latest = {};
+    for (const m of rows) if (!latest[m.conversation_id]) latest[m.conversation_id] = m;
+    const missing = chunk.filter(c => !latest[c.id]);
+    // Percakapan yang tidak terambil di batch (pesannya tenggelam) → ambil satu per satu, maks 6 sekaligus
+    for (let j = 0; j < missing.length; j += 6) {
+      const part = missing.slice(j, j + 6);
+      const res = await Promise.all(part.map(c =>
+        _sbGet('conv_messages', `?conversation_id=eq.${c.id}&select=conversation_id,isi,created_at&order=created_at.desc&limit=1`).catch(() => [])
+      ));
+      part.forEach((c, k) => { if (res[k]?.[0]) latest[c.id] = res[k][0]; });
+    }
+    chunk.forEach(c => { _lastMsgCache[c.id] = { key: keyOf(c), msg: latest[c.id] || null }; });
+  }
+  return convs.map(c => (_lastMsgCache[c.id]?.msg ? [_lastMsgCache[c.id].msg] : []));
+}
+
 /* ── SEND MESSAGE ── */
 let _sending = false;
 async function sendMsg() {
@@ -1168,6 +1195,7 @@ async function sendMsg() {
     const sentAt = saved?.[0]?.created_at || new Date().toISOString();
     if (sentAt > (lastMsgTimestamp || '')) lastMsgTimestamp = sentAt;
     appendBubble('bot', text, true, sentAt, 'cs');
+    delete _lastMsgCache[activeConvId]; // preview inbox ikut pesan baru
   } catch(e) {
     input.value = text; autoResize(input); // kembalikan teks supaya bisa dikirim ulang
     showToast('Gagal kirim pesan: '+e.message);
@@ -1369,7 +1397,14 @@ function toggleWA()  { showToast('WA dikelola otomatis via Baileys'); }
 /* ── POLLING ── */
 let lastMsgTimestamp = null;
 
+let _polling = false;
+let _lastStatsAt = 0;
 async function poll() {
+  if (_polling) return; // jangan tumpuk kalau poll sebelumnya belum selesai
+  _polling = true;
+  try { await pollOnce(); } finally { _polling = false; }
+}
+async function pollOnce() {
   if (activeConvId) {
     try {
       const query = lastMsgTimestamp
@@ -1392,7 +1427,11 @@ async function poll() {
     } catch(e) { console.error('poll error:', e.message); }
   }
   await renderInbox().catch(()=>{});
-  await loadStats().catch(()=>{});
+  // Statistik berat (semua pesan AI) → cukup tiap 60 detik, bukan tiap 5 detik
+  if (Date.now() - _lastStatsAt > 60000) {
+    _lastStatsAt = Date.now();
+    await loadStats().catch(()=>{});
+  }
 }
 
 /* ── REPEAT ORDER MODAL ── */
