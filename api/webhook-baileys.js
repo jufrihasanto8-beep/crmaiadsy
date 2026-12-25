@@ -11,6 +11,7 @@ const { resolveProduct, getContextMessages, saveMessage, updateConvState } = req
 const { buildTemplatePrompt }   = require('./_lib/prompt-builder-crm');
 const { detectCloseIntent, detectObjeksi, loadClosingInsights, learnResponseTime } = require('./_lib/closing');
 const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require('./_lib/repeat-order');
+const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -473,7 +474,7 @@ async function hitungOngkir(wilayah, product, qty = 1, userMngOriginId = null) {
     const rawData = ratesJson.data || {};
     let rates = Object.entries(rawData)
       .filter(([name, info]) => !name.toLowerCase().includes('cargo') && !info.unsupported && (info.price || 0) > 0)
-      .map(([name, info]) => ({ courier_name: name, price: info.price }));
+      .map(([name, info]) => ({ courier_name: name, price: info.price, cod_supported: !info.unsupported_cod }));
     if (!rates.length) return null;
 
     // Step 4: Filter whitelist
@@ -520,7 +521,7 @@ async function hitungOngkir(wilayah, product, qty = 1, userMngOriginId = null) {
       else if (promo?.tipe === 'potong_wilayah') rPromo = Math.max(0, r.price - getPromoPotongan(promo, provinsi, r.price));
       else if (promo?.tipe === 'gratis_sd')      rPromo = Math.max(0, r.price - (promo.nilai || 0));
       const rFeeCOD = Math.ceil((harga + rPromo) * 0.05);
-      return { nama: r.courier_name, ongkir: r.price, ongkirPromo: rPromo, totalTF: bulatkan(harga + rPromo), totalCOD: bulatkan(harga + rPromo + rFeeCOD) };
+      return { nama: r.courier_name, ongkir: r.price, ongkirPromo: rPromo, totalTF: bulatkan(harga + rPromo), totalCOD: bulatkan(harga + rPromo + rFeeCOD), cod_supported: r.cod_supported };
     });
 
     return {
@@ -1181,6 +1182,9 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
       }
     }
 
+    // Hasil cek COD untuk repeat order (diisi saat bikin tabel kalkulasi)
+    let codRepeat = null;
+
     // ── Build system prompt + inject ringkasan ────────────────
     let systemPrompt = buildTemplatePrompt(product, customer, conversation, sumber, userRekening);
 
@@ -1231,26 +1235,27 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
           ctx += `\n\nINFO RESI REAL-TIME (baru dicek barusan):\n${realtimeTracking}\nGunakan info ini untuk jawab pertanyaan customer soal posisi/status paket. Sampaikan dengan bahasa natural dan ramah.`;
         }
 
-        // Kalkulasi repeat order otomatis
+        // Kalkulasi repeat order otomatis — angka dari api/_lib/repeat-calc.js
+        // (rumus yang sama dipakai lagi saat konfirmasi, jadi total tidak bergantung ke AI)
         {
           const fmt = v => `Rp ${Math.round(v || 0).toLocaleString('id-ID')}`;
-          const ongkirAsli    = latestOrder.ongkir || 0;
-          const ekspedisiLama = latestOrder.ekspedisi || '?';
+          // Kalau customer sempat ganti kurir ([CEK_ONGKIR]) → pakai kurir & ongkir pilihannya
+          const ongkirAsli    = convState.repeat_ongkir_asli != null ? convState.repeat_ongkir_asli : (latestOrder.ongkir || 0);
+          const ekspedisiLama = convState.repeat_ekspedisi || latestOrder.ekspedisi || '?';
           const rules         = Array.isArray(product?.diskon_repeat_rules) ? product.diskon_repeat_rules : [];
 
-          // Helper: cari rule yang cocok untuk qty, fallback ke rule qty terbesar <= qty
-          function getRuleForQty(q) {
-            if (!rules.length) return null;
-            const sorted = [...rules].sort((a, b) => a.qty - b.qty);
-            let match = null;
-            for (const r of sorted) { if (r.qty <= q) match = r; }
-            return match;
+          // Cek COD (pernah retur / wilayah tanpa COD). Disimpan di state 24 jam supaya tidak cek tiap pesan.
+          const cached = convState.cod_check;
+          const cacheFresh = cached && cached.at && (Date.now() - new Date(cached.at).getTime() < 24 * 3600 * 1000)
+            && (cached.eksp || null) === (convState.repeat_ekspedisi || latestOrder.ekspedisi || null);
+          codRepeat = cacheFresh ? cached : await cekCodRepeat({
+            userId, waNumber: wa_number, customer, latestOrder, product,
+            ekspedisi: convState.repeat_ekspedisi || latestOrder.ekspedisi,
+          }, { sbGet, hitungOngkir }).catch(() => null);
+          if (codRepeat && !cacheFresh) {
+            updateConvState(conversation.id, { cod_check: codRepeat }).catch(() => {});
           }
-
-          function applyDiskon(nilai, tipe, base) {
-            if (!nilai || nilai <= 0) return 0;
-            return tipe === 'rupiah' ? Math.min(nilai, base) : Math.round(base * nilai / 100);
-          }
+          const codOk = !codRepeat || codRepeat.ok !== false;
 
           // Buat tabel per qty (semua qty yang ada di bundling + rules, plus 1-3)
           const bundlingList = Array.isArray(product?.harga_bundling) ? product.harga_bundling : [];
@@ -1259,23 +1264,18 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
 
           let tabelQty = '';
           for (const q of qtyList) {
-            const hargaQ    = resolveHargaBundling(product, q) || (product?.harga || 0) * q;
-            const rule      = getRuleForQty(q);
-            const dProdukRp = applyDiskon(rule?.produk_nilai, rule?.produk_tipe, hargaQ);
-            const dOngkirRp = applyDiskon(rule?.ongkir_nilai, rule?.ongkir_tipe, ongkirAsli);
-            const hargaAfter = hargaQ - dProdukRp;
-            const ongkirAfter = ongkirAsli - dOngkirRp;
-            const totalTF   = hargaAfter + ongkirAfter;
-            const feeCOD    = Math.ceil(totalTF * 0.05);
-            const totalCOD  = totalTF + feeCOD;
-            const totalAwal = (latestOrder.harga_produk || product?.harga || 0) * q + ongkirAsli;
-            const hematRp   = totalAwal - totalTF;
-            const hematPct  = totalAwal > 0 ? Math.round(hematRp / totalAwal * 100) : 0;
-
+            const c = hitungRepeat(product, latestOrder, q, ongkirAsli);
             let diskonDesc = '';
-            if (dProdukRp > 0) diskonDesc += ` | diskon produk ${fmt(dProdukRp)}`;
-            if (dOngkirRp > 0) diskonDesc += ` | diskon ongkir ${fmt(dOngkirRp)}`;
-            tabelQty += `\nQty ${q}: produk normal ${fmt(hargaQ)} → setelah diskon ${fmt(hargaAfter)} | ongkir normal ${fmt(ongkirAsli)} → setelah diskon ${fmt(ongkirAfter)} | TF: ${fmt(totalTF)} | COD: ${fmt(totalCOD)}${hematRp > 0 ? ` | Hemat ${fmt(hematRp)} (${hematPct}%)` : ''}${diskonDesc}`;
+            if (c.dProdukRp > 0) diskonDesc += ` | diskon produk ${fmt(c.dProdukRp)}`;
+            if (c.dOngkirRp > 0) diskonDesc += ` | diskon ongkir ${fmt(c.dOngkirRp)}`;
+            tabelQty += `\nQty ${q}: produk normal ${fmt(c.hargaQ)} → setelah diskon ${fmt(c.hargaAfter)} | ongkir normal ${fmt(c.ongkirAsli)} → setelah diskon ${fmt(c.ongkirAfter)} | TF: ${fmt(c.totalTF)}${codOk ? ` | COD: ${fmt(c.totalCOD)}` : ''}${c.hematRp > 0 ? ` | Hemat ${fmt(c.hematRp)} (${c.hematPct}%)` : ''}${diskonDesc}`;
+          }
+
+          if (!codOk) {
+            ctx += `\n\n⛔ COD TIDAK TERSEDIA untuk customer ini (${codRepeat.alasan === 'pernah_retur' ? 'riwayat paket retur' : 'kurir ke wilayahnya tidak melayani COD'}).
+- Tawarkan TRANSFER saja. JANGAN tulis baris "Total COD", JANGAN tanya "Transfer atau COD".
+- Kalau customer minta COD → jelaskan dengan sopan COD belum bisa untuk pengiriman ke alamatnya, ajak transfer.
+- Marker konfirmasi WAJIB bayar=transfer.`;
           }
 
           ctx += `\n\nKALKULASI REPEAT ORDER (ongkir tetap per pengiriman):
@@ -1373,12 +1373,38 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     if (!rawReply) return res.status(200).json({ ok: true, skipped: 'no_reply' });
 
     // ── Handle [REPEAT_ORDER_CONFIRMED:qty=N,bayar=X,total=Y] ─────────────────
+    // Balasan pengganti kalau konfirmasi ditolak sistem (mis. minta COD padahal COD tidak tersedia)
+    let replyOverride = null;
     const repeatMatch = rawReply.match(/\[REPEAT_ORDER_CONFIRMED:qty=(\d+)(?:,bayar=(transfer|cod))?(?:,total=(\d+))?\]/i);
     if (repeatMatch) {
       const qty   = parseInt(repeatMatch[1]) || 1;
       const bayar = (repeatMatch[2] || '').toLowerCase() || null;
-      const total = repeatMatch[3] ? parseInt(repeatMatch[3]) : null;
-      try {
+      const totalAI = repeatMatch[3] ? parseInt(repeatMatch[3]) : null;
+      // Total dihitung SISTEM (rumus sama dengan tabel kalkulasi), bukan angka tulisan AI
+      let total = totalAI;
+      let hitung = null;
+      if (latestOrder) {
+        const ongkirAsliRO = convState.repeat_ongkir_asli != null ? convState.repeat_ongkir_asli : (latestOrder.ongkir || 0);
+        hitung = hitungRepeat(product, latestOrder, qty, ongkirAsliRO);
+        const totalSistem = bayar === 'cod' ? hitung.totalCOD : bayar === 'transfer' ? hitung.totalTF : null;
+        if (totalSistem != null) {
+          if (totalAI != null && totalAI !== totalSistem) {
+            console.warn(`[REPEAT_ORDER] Total AI ${totalAI} beda dengan hitungan sistem ${totalSistem} (${customer.nama}, qty ${qty}, ${bayar}) → pakai sistem`);
+          }
+          total = totalSistem;
+        }
+      } else {
+        console.warn(`[REPEAT_ORDER] Tidak ada order terakhir untuk ${customer.nama} → total tidak bisa dihitung sistem, pakai angka AI`);
+      }
+      const codDitolak = bayar === 'cod' && codRepeat && codRepeat.ok === false;
+      if (codDitolak) {
+        const fmtTot = v => `Rp ${Math.round(v || 0).toLocaleString('id-ID')}`;
+        replyOverride = `Mohon maaf kak, untuk pengiriman ke alamat kakak belum bisa pakai COD 🙏` +
+          (hitung ? ` Bisa pakai transfer ya kak, totalnya ${fmtTot(hitung.totalTF)}.` : ' Bisa pakai transfer ya kak.') +
+          ` Mau lanjut pakai transfer kak? 😊`;
+        console.log(`[REPEAT_ORDER] COD ditolak untuk ${customer.nama} (${codRepeat.alasan}) → tidak disimpan, minta transfer`);
+      }
+      if (!codDitolak) try {
         // Dedup: cek apakah sudah ada repeat_order pending untuk customer+produk ini dalam 24 jam
         const existRepeat = await sbGet('repeat_orders',
           `?customer_id=eq.${customer.id}&product_id=eq.${product?.id || ''}&status=eq.pending&order=created_at.desc&limit=1`
@@ -1396,7 +1422,8 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
         const lastOrders = await sbGet('orders', `?nomer_hp=eq.${wa_number}&user_id=eq.${userId}&order=created_at.desc&limit=1&select=alamat,ekspedisi`);
         const lastOrder = lastOrders[0] || {};
         const alamatDB    = lastOrder.alamat || '';
-        const ekspedisiDB = lastOrder.ekspedisi || '';
+        // Kalau customer ganti kurir di percakapan ini → pakai kurir pilihannya
+        const ekspedisiDB = convState.repeat_ekspedisi || lastOrder.ekspedisi || '';
 
         // Alamat: pakai dari customer object (structured) atau dari orders (string)
         const alamatObj = customer.alamat || {};
@@ -1428,6 +1455,9 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
             repeat_order: true,
             repeat_qty:   qty,
             repeat_at:    new Date().toISOString(),
+            // Kurir pilihan sudah dipakai untuk order ini → reset untuk siklus berikutnya
+            repeat_ekspedisi:   null,
+            repeat_ongkir_asli: null,
           });
           console.log(`[REPEAT_ORDER] Saved: ${customer.nama} × ${qty}`);
 
@@ -1496,9 +1526,17 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
               const totalTF     = hargaDiskon + ongkirDiskon;
               const feeCOD      = Math.ceil(totalTF * 0.05);
               const totalCOD    = totalTF + feeCOD;
+              // COD hanya kalau kurir ini melayani COD ke wilayah customer & customer tidak pernah retur
+              const codKurirOk  = match.cod_supported !== false && !(codRepeat && codRepeat.alasan === 'pernah_retur');
+              // Simpan kurir pilihan → dipakai tabel kalkulasi & konfirmasi berikutnya
+              await updateConvState(conversation.id, {
+                repeat_ekspedisi:   match.nama,
+                repeat_ongkir_asli: ongkirBaru,
+                cod_check: { ok: codKurirOk, alasan: codKurirOk ? 'kurir_cod' : (codRepeat?.alasan === 'pernah_retur' ? 'pernah_retur' : 'wilayah_tanpa_cod'), eksp: match.nama, at: new Date().toISOString() },
+              }).catch(() => {});
               const produkLine  = dProdukRp > 0 ? `~${fmtRp(hargaSatuan)}~ ${fmtRp(hargaDiskon)}` : fmtRp(hargaSatuan);
               const ongkirLine  = dOngkirRp > 0 ? `~${fmtRp(ongkirBaru)}~ ${fmtRp(ongkirDiskon)}` : fmtRp(ongkirDiskon);
-              pesanGantiKurir = `Cek ongkir via ${match.nama} ya kak 😊\n\n🛍️ Produk: ${produkLine}\n🚚 Ongkir ${match.nama}: ${ongkirLine}\n💳 Total Transfer: ${fmtRp(totalTF)}\n📦 Total COD: ${fmtRp(totalCOD)}\n\nMau lanjut pakai ${match.nama} kak? 😊`;
+              pesanGantiKurir = `Cek ongkir via ${match.nama} ya kak 😊\n\n🛍️ Produk: ${produkLine}\n🚚 Ongkir ${match.nama}: ${ongkirLine}\n💳 Total Transfer: ${fmtRp(totalTF)}${codKurirOk ? `\n📦 Total COD: ${fmtRp(totalCOD)}` : `\n(Kurir ini belum bisa COD ke alamat kakak, pembayaran via transfer ya kak)`}\n\nMau lanjut pakai ${match.nama} kak? 😊`;
             } else {
               // Tampilkan semua kurir tersedia
               const listKurir = hasilOngkir.allRates.slice(0, 5).map(r => `- ${r.nama}: ${fmtRp(r.ongkir)}`).join('\n');
@@ -1515,7 +1553,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     }
 
     // Bersihkan marker dari reply
-    const reply = rawReply
+    const reply = (replyOverride || rawReply)
       .replace(/\[REPEAT_ORDER_CONFIRMED:[^\]]*\]/gi, '')
       .replace(/\[CEK_ONGKIR:[^\]]*\]/gi, '')
       .replace(/\[SISTEM[^\]]*\]/g, '')
