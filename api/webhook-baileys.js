@@ -12,6 +12,7 @@ const { buildTemplatePrompt }   = require('./_lib/prompt-builder-crm');
 const { detectCloseIntent, detectObjeksi, loadClosingInsights, learnResponseTime } = require('./_lib/closing');
 const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require('./_lib/repeat-order');
 const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
+const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -1372,6 +1373,20 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     const rawReply = await callClaude(systemPrompt, history, chatModel, aiKey, aiBase, aiFallback);
     if (!rawReply) return res.status(200).json({ ok: true, skipped: 'no_reply' });
 
+    // ── Komplain: catat masalah paket (rusak/kurang/salah kirim/telat) untuk tim ──
+    // Tidak ada yang dioper ke orang dan follow-up tetap jalan.
+    try {
+      const km = parseKomplainMarkers(rawReply);
+      const upd = stateUpdateFromMarkers(km, convState);
+      if (Object.keys(upd).length) {
+        await updateConvState(conversation.id, upd);
+        Object.assign(convState, upd);
+        console.log(`[komplain] kasus dicatat conv=${conversation.id}: ${km.kasus.map(k => k.tipe).join(',')}`);
+      }
+    } catch (e) {
+      console.error('[komplain] gagal simpan kasus:', e.message);
+    }
+
     // ── Handle [REPEAT_ORDER_CONFIRMED:qty=N,bayar=X,total=Y] ─────────────────
     // Balasan pengganti kalau konfirmasi ditolak sistem (mis. minta COD padahal COD tidak tersedia)
     let replyOverride = null;
@@ -1553,7 +1568,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     }
 
     // Bersihkan marker dari reply
-    const reply = (replyOverride || rawReply)
+    const reply = stripKomplainMarkers(replyOverride || rawReply)
       .replace(/\[REPEAT_ORDER_CONFIRMED:[^\]]*\]/gi, '')
       .replace(/\[CEK_ONGKIR:[^\]]*\]/gi, '')
       .replace(/\[SISTEM[^\]]*\]/g, '')
