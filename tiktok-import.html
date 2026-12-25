@@ -336,9 +336,14 @@ function isPhone(s) {
   return /^[\s(]*(\+?62|08)\d{7,}/.test(s.replace(/[\s\-().]/g, ''));
 }
 
+// Satu format nomor untuk semua data CRM: 62xxxxxxxx (dulu TikTok disimpan 08xx,
+// sehingga order TikTok tidak cocok dengan customers yang 62xx).
 function normalizePhone(s) {
-  let n = s.replace(/[^\d]/g, '');
-  if (n.startsWith('62')) n = '0' + n.slice(2);
+  let n = String(s || '').replace(/[^\d]/g, '');
+  if (!n) return '';
+  if (n.startsWith('00')) n = n.slice(2);
+  if (n.startsWith('0')) n = '62' + n.slice(1);
+  if (!n.startsWith('62')) n = '62' + n;
   return n;
 }
 
@@ -506,7 +511,7 @@ async function saveOrder() {
       produk:         row.nama_produk,
       nama_customer:  row.nama_customer,
       nomer_hp:       row.nomer_hp,
-      nomer_resi:     nomerResi,
+      nomer_resi:     nomerResi || null,
       ekspedisi:      row.ekspedisi,
       alamat:         row.alamat,
       kelurahan:      row.kelurahan,

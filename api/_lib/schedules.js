@@ -35,13 +35,12 @@ async function sbAll(table, params = '') {
   return all;
 }
 
-function normalizePhone(p) {
-  if (!p) return '';
-  p = String(p).replace(/\D/g, '');
-  if (p.startsWith('00')) p = p.slice(2);
-  if (p.startsWith('0')) p = '62' + p.slice(1);
-  if (!p.startsWith('62')) p = '62' + p;
-  return p;
+const { normalizePhone } = require('./phone');
+
+// Kolom followup_schedule.order_id dibuat lewat sql/2026-12-25-satu-sumber-orders.sql.
+// Sebelum SQL itu dijalankan, kolomnya belum ada → jangan dikirim (insert bisa gagal).
+async function punyaKolom(table, col) {
+  try { await sb(table, `select=${col}&limit=1`); return true; } catch { return false; }
 }
 
 function addDays(dateStr, n) {
@@ -86,9 +85,10 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
     //    dengan product_id kosong/beda dianggap "belum ada", lalu auto-create bentrok UNIQUE
     //    (user_id, wa_number) → 409 → seluruh generate gagal)
     const custQ = `user_id=eq.${user_id}&select=id,wa_number,product_id&order=created_at.asc`;
-    const [customers, products] = await Promise.all([
+    const [customers, products, hasOrderCol] = await Promise.all([
       sbAll('customers', custQ),
-      sb('products',  `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari,templates_reorder&limit=1000`)
+      sb('products',  `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari,templates_reorder&limit=1000`),
+      punyaKolom('followup_schedule', 'order_id'),
     ]);
     const productMap = {};
     products.forEach(p => { productMap[p.id] = p; });
@@ -173,11 +173,19 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
       const d = e.scheduled_date || '';
       if (!legacyCoverUntil.has(k) || legacyCoverUntil.get(k) < d) legacyCoverUntil.set(k, d);
     }
-    function sudahAdaJadwal(custId, ruleNama, pid, order) {
+    function sudahAdaJadwal1(custId, ruleNama, pid, order) {
       if (existKeys.has(makeDedupOrder(custId, ruleNama, pid, order.id))) return true;
       const cover = legacyCoverUntil.get(makeDedup(custId, ruleNama, pid));
       const od = orderDate(order);
       return !!(cover && od && od <= cover);
+    }
+    // Produk jadwal sekarang diambil dari ORDER (dulu dari customers.product_id, yang
+    // ketimpa kalau customer beli produk lain). Jadwal lama mungkin tersimpan dengan
+    // produk dari customer → cek dua-duanya supaya order lama tidak dapat jadwal dobel.
+    function sudahAdaJadwal(custId, ruleNama, pid, order, cust) {
+      if (sudahAdaJadwal1(custId, ruleNama, pid, order)) return true;
+      const pidLama = (cust && cust.product_id) || order.product_id || null;
+      return pidLama !== pid && sudahAdaJadwal1(custId, ruleNama, pidLama, order);
     }
 
     // Order TERBARU per customer + produk — reorder cuma untuk siklus terakhir.
@@ -285,11 +293,11 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
         const cust  = custMap[phone];
         if (!cust) { skipReasons.no_cust++; continue; }
 
-        const pid = cust.product_id || order.product_id || null;
+        const pid = order.product_id || cust.product_id || null;
         const dk  = makeDedupOrder(cust.id, rule.nama, pid, order.id);
 
         // Dedup per order: sudah ada di DB (format baru/lama) ATAU sudah ditambahkan di batch ini
-        if (sudahAdaJadwal(cust.id, rule.nama, pid, order)) { skipReasons.duplicate++; continue; }
+        if (sudahAdaJadwal(cust.id, rule.nama, pid, order, cust)) { skipReasons.duplicate++; continue; }
 
         // Cek produk match
         if (rule.product_id && pid && rule.product_id !== pid) {
@@ -352,6 +360,7 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
           send_after: null
         };
         if (hasDedupCol) row.dedup_key = dk;
+        if (hasOrderCol) row.order_id = order.id;
         toInsert.push(row);
         existKeys.add(dk); // Cegah double dalam batch yang sama
       }
@@ -391,7 +400,7 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
         if (diurusJadwalPelanggan(order, 'reorder', pid)) continue;
 
         const dk = makeDedupOrder(cust.id, 'reorder_auto', pid, order.id);
-        if (sudahAdaJadwal(cust.id, 'reorder_auto', pid, order)) continue;
+        if (sudahAdaJadwal(cust.id, 'reorder_auto', pid, order, cust)) continue;
 
         const qty = parseInt(order.jumlah_produk) || parseInt(order.qty) || 1;
         const buffer = prod.buffer_reorder_hari ?? 5;
@@ -420,6 +429,7 @@ async function generateSchedules({ user_id, product_id = null, rule_id = null } 
           send_after: null
         };
         if (hasDedupCol) row.dedup_key = dk;
+        if (hasOrderCol) row.order_id = order.id;
         toInsert.push(row);
         existKeys.add(dk);
         reorderCreated++;

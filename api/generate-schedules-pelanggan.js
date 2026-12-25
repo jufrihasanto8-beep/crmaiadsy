@@ -34,14 +34,7 @@ async function sbAll(table, params = '') {
   return all;
 }
 
-function normalizePhone(p) {
-  if (!p) return '';
-  p = String(p).replace(/\D/g, '');
-  if (p.startsWith('00')) p = p.slice(2);
-  if (p.startsWith('0')) p = '62' + p.slice(1);
-  if (!p.startsWith('62')) p = '62' + p;
-  return p;
-}
+import { normalizePhone } from './_lib/phone';
 
 function addDays(dateStr, n) {
   const d = new Date(dateStr);
@@ -91,8 +84,18 @@ export default async function handler(req, res) {
       sb('products', `user_id=eq.${user_id}&select=id,konsumsi_hari,buffer_reorder_hari&limit=1000`),
       // Order dari CS (tabel orders) — kalau customer beli lagi lewat CS setelah repeat order,
       // reminder reorder siklus repeat ini tidak perlu (diurus generate-schedules)
-      sbAll('orders', `user_id=eq.${user_id}&select=nomer_hp,product_id,tanggal,created_at,nomer_resi&order=created_at.desc,id.asc`).catch(() => [])
+      sbAll('orders', `user_id=eq.${user_id}&select=id,nomer_hp,product_id,tanggal,created_at,nomer_resi&order=created_at.desc,id.asc`).catch(() => [])
     ]);
+    // Kolom order_id (sql/2026-12-25-satu-sumber-orders.sql) — hanya dikirim kalau sudah ada
+    let hasOrderCol = false;
+    try { await sb('followup_schedule_pelanggan', 'select=order_id&limit=1'); hasOrderCol = true; } catch {}
+    // Repeat order yang resinya sudah diisi punya baris sendiri di tabel orders (dibuat
+    // di halaman Pelanggan) → jadwal ditempel ke order itu supaya pesan baca resi/total-nya.
+    const orderIdByResi = new Map();
+    for (const o of csOrders) {
+      const r = String(o.nomer_resi || '').trim().toUpperCase();
+      if (r && !orderIdByResi.has(r)) orderIdByResi.set(r, o.id);
+    }
     const productMap = {};
     products.forEach(p => { productMap[p.id] = p; });
     const custMap = {};
@@ -267,6 +270,7 @@ export default async function handler(req, res) {
           send_after: null
         };
         if (hasDedupCol) row.dedup_key = dk;
+        if (hasOrderCol) row.order_id = orderIdByResi.get(String(order.nomer_resi || '').trim().toUpperCase()) || null;
         toInsert.push(row);
         existKeys.add(dk);
       }

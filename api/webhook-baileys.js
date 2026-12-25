@@ -14,6 +14,7 @@ const { getOrderNumber, buildClosingMessage, buildCustomerConfirmMsg } = require
 const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
 const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
 const { safeEqual } = require('./_lib/auth');
+const { phoneInFilter } = require('./_lib/phone');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -1054,15 +1055,16 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
     // ── Fetch order terakhir customer (untuk close-intent check & system prompt) ──
     let latestOrder = null;
     try {
-      const normalized = normalizeWA(wa_number);
-      let orderRows = await sbGet('orders',
-        `?user_id=eq.${userId}&nomer_hp=eq.${encodeURIComponent(normalized)}&order=tanggal.desc,created_at.desc&limit=1`
-      ).catch(() => []);
+      // Order terbaru nomor ini (format 62xxx maupun 0xxx). Utamakan order untuk produk
+      // nomor WA yang dichat ini — customer bisa punya order beberapa produk.
+      const hp = phoneInFilter('nomer_hp', wa_number);
+      const sel = `&order=tanggal.desc.nullslast,created_at.desc&limit=1`;
+      let orderRows = [];
+      if (product?.id) {
+        orderRows = await sbGet('orders', `?user_id=eq.${userId}&${hp}&product_id=eq.${product.id}${sel}`).catch(() => []);
+      }
       if (!orderRows.length) {
-        const altHp = normalized.startsWith('62') ? '0' + normalized.slice(2) : normalized;
-        orderRows = await sbGet('orders',
-          `?user_id=eq.${userId}&nomer_hp=eq.${encodeURIComponent(altHp)}&order=tanggal.desc,created_at.desc&limit=1`
-        ).catch(() => []);
+        orderRows = await sbGet('orders', `?user_id=eq.${userId}&${hp}${sel}`).catch(() => []);
       }
       if (orderRows.length) latestOrder = orderRows[0];
       console.log(`[order] found=${!!latestOrder} resi=${latestOrder?.nomer_resi}`);
@@ -1440,8 +1442,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
         }
 
         // Ambil data order terakhir untuk alamat + ekspedisi
-        const lastOrders = await sbGet('orders', `?nomer_hp=eq.${wa_number}&user_id=eq.${userId}&order=created_at.desc&limit=1&select=alamat,ekspedisi`);
-        const lastOrder = lastOrders[0] || {};
+        const lastOrder = latestOrder || {};
         const alamatDB    = lastOrder.alamat || '';
         // Kalau customer ganti kurir di percakapan ini → pakai kurir pilihannya
         const ekspedisiDB = convState.repeat_ekspedisi || lastOrder.ekspedisi || '';

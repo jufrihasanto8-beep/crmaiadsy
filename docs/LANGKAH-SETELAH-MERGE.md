@@ -52,8 +52,9 @@ pelanggan belum masuk ke project ini.
 1. Di VPS, buka konfigurasi server Baileys untuk nomor-nomor CRM (file `.env`
    atau config pm2). Cari variabel alamat webhook (biasanya bernama
    `WEBHOOK_URL` atau sejenisnya).
-2. Isi dengan `https://crmaiadsy.com/api/webhook-baileys`
-   (pakai domain crmaiadsy.com, bukan alamat *.vercel.app yang diproteksi login).
+2. Isi dengan `https://www.crmaiadsy.com/api/webhook-baileys`
+   (pakai www: crmaiadsy.com tanpa www dialihkan ke www; jangan pakai alamat
+   *.vercel.app yang diproteksi login). Pengirim webhook resi juga pakai www.
 3. Pastikan `WEBHOOK_SECRET` di VPS sama dengan di Vercel (langkah 5).
 4. Restart Baileys (mis. `pm2 restart <nama>`).
 5. Kirim WA tes dari nomor pelanggan yang ada di tabel customers ke nomor produk.
@@ -64,3 +65,14 @@ pelanggan belum masuk ke project ini.
 ## 7. Lepas project Vercel lama
 Project lama (ifenn-s-projects) masih tersambung ke repo ini. Putuskan Git-nya
 atau hapus cron-nya, supaya tidak ikut menjalankan FU dengan kode lama.
+
+---
+
+# Satu sumber data (orders) — setelah PR "satu sumber data"
+
+1. `sql/2026-12-25-kolom-order-id.sql` — boleh sebelum atau sesudah merge.
+   Menambah kolom `order_id` di jadwal FU dan mengisinya untuk jadwal lama.
+2. Merge PR-nya.
+3. `sql/2026-12-25-rapikan-nomor-hp.sql` — sesudah merge. Merapikan nomor lama ke 62xxx.
+   Query terakhir di file itu menampilkan customer yang masih dobel (satu orang
+   tercatat dua kali dengan format beda). Kalau ada, jangan hapus manual.
