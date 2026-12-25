@@ -8,7 +8,7 @@
 
 const SB_URL      = process.env.SUPABASE_URL;
 const SB_KEY      = process.env.SUPABASE_SERVICE_KEY;
-const CRON_SECRET = process.env.CRON_SECRET || 'adsysukses2026';
+const CRON_SECRET = process.env.CRON_SECRET || 'crmadsy2026secret';
 const ANTHROPIC_KEY = process.env.ANTHROPIC_KEY;
 const ANTHROPIC_BASE = 'https://api.anthropic.com';
 const PROVIDER_BASE  = { mwapi: 'https://api.mwapi.dev', fableai: 'https://api.fableaiapi.com' };
