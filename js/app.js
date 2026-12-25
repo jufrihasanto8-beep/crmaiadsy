@@ -49,13 +49,41 @@ async function sbGet(table, params = '') {
     const cached = _cacheGet(cKey);
     if (cached) return cached;
   }
-  const r = await fetch(`${window.__SB_URL}/rest/v1/${table}?${params}`, {
-    headers: { apikey: window.__SB_KEY, Authorization: `Bearer ${window.__SB_KEY}` }
-  });
-  if (!r.ok) throw new Error(await r.text());
-  const data = await r.json();
+  const data = await _sbFetchAll(table, params);
   if (useCache) _cacheSet(cKey, data);
   return data;
+}
+
+/* Supabase (PostgREST) cuma balikin maksimal 1000 baris per request.
+   Kalau query tidak pakai limit= sendiri, ambil per halaman sampai habis
+   supaya data di atas 1000 baris tidak hilang dari tabel/pipeline. */
+const _SB_PAGE = 1000;
+const _SB_MAX_PAGES = 100; // pengaman: maks 100rb baris
+async function _sbFetchAll(table, params = '') {
+  const hasLimit = /(^|&)limit=/.test(params);
+  const fetchPage = async (extra) => {
+    const q = [params, extra].filter(Boolean).join('&');
+    const r = await fetch(`${window.__SB_URL}/rest/v1/${table}?${q}`, {
+      headers: { apikey: window.__SB_KEY, Authorization: `Bearer ${window.__SB_KEY}` }
+    });
+    if (!r.ok) throw new Error(await r.text());
+    return r.json();
+  };
+  if (hasLimit) return fetchPage('');
+
+  let all = [];
+  for (let page = 0; page < _SB_MAX_PAGES; page++) {
+    const rows = await fetchPage(`limit=${_SB_PAGE}&offset=${page * _SB_PAGE}`);
+    if (!Array.isArray(rows)) return rows;
+    all = all.concat(rows);
+    if (rows.length < _SB_PAGE) break;
+  }
+  // Buang duplikat kalau ada baris yang bergeser antar halaman
+  if (all.length && all[0] && all[0].id !== undefined) {
+    const seen = new Set();
+    all = all.filter(r => (seen.has(r.id) ? false : (seen.add(r.id), true)));
+  }
+  return all;
 }
 
 async function _parseRes(r) {

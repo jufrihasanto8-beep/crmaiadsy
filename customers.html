@@ -428,9 +428,15 @@ function normalizePhone(p) {
 }
 function fmtDateForDB(val) {
   if (!val) return null;
-  if (val instanceof Date) return val.toISOString().slice(0,10);
+  // Pakai tanggal lokal (WIB), bukan toISOString() yang mundur 1 hari karena UTC
+  const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  if (val instanceof Date) return isNaN(val) ? null : ymd(val);
+  // Serial date Excel (mis. 45678) kalau sel tidak terbaca sebagai tanggal
+  if (typeof val === 'number' && val > 20000 && val < 80000) return ymd(new Date(Math.round((val - 25569) * 86400000) + new Date().getTimezoneOffset() * 60000));
   const s = String(val).trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const iso = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2,'0')}-${iso[3].padStart(2,'0')}`;
   const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
   if (m) { const y = m[3].length===2?'20'+m[3]:m[3]; return `${y}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`; }
   return null;
@@ -1282,6 +1288,34 @@ function parseExcel(file) {
   reader.readAsArrayBuffer(file);
 }
 
+// Insert per batch; kalau satu batch gagal (misal 1 baris duplikat), coba satu-satu
+// supaya baris lain tetap masuk dan error-nya kelihatan, bukan hilang diam-diam.
+async function insertInBatches(table, rows, size = 200) {
+  let ok = 0;
+  const errors = [];
+  for (let i = 0; i < rows.length; i += size) {
+    const batch = rows.slice(i, i + size);
+    try {
+      await sbPost(table, batch, { prefer: 'return=minimal' });
+      ok += batch.length;
+    } catch (e) {
+      for (const row of batch) {
+        try {
+          await sbPost(table, row, { prefer: 'return=minimal' });
+          ok++;
+        } catch (e2) {
+          errors.push({ row, msg: e2.message });
+        }
+      }
+    }
+  }
+  return { ok, errors };
+}
+
+function shortErr(msg) {
+  try { const j = JSON.parse(msg); return j.message || j.details || msg; } catch { return String(msg || '').slice(0, 200); }
+}
+
 async function doImport() {
   if (!importData.length) return;
   const btn = document.getElementById('btn-do-import');
@@ -1289,10 +1323,38 @@ async function doImport() {
   try {
     const prodId   = window.__activeProductFilter || null;
     const prodNama = prodId ? (window.__userProducts?.find(p => p.id === prodId)?.nama || null) : null;
+    const uid      = currentUser.id;
+    sbCacheClear('orders');
+    sbCacheClear('customers');
 
-    // 1. Insert ke tabel customers (data utama)
-    const custPayload = importData.map(r => ({
-      user_id:     currentUser.id,
+    // 1. Buang baris dobel di file: 1 order per resi (kalau resi kosong: per HP+tanggal+produk)
+    const seenOrder = new Set();
+    const fileOrders = [];
+    for (const r of importData) {
+      const k = r.nomer_resi ? 'R:' + r.nomer_resi.toUpperCase() : `H:${r.nomer_hp}|${r.tanggal}|${r.produk}`;
+      if (seenOrder.has(k)) continue;
+      seenOrder.add(k);
+      fileOrders.push(r);
+    }
+
+    // 2. Lewati order yang resinya sudah ada di CRM (import ulang file yang sama)
+    const existOrders = await sbGet('orders', `user_id=eq.${uid}&nomer_resi=not.is.null&select=nomer_resi`);
+    const existResi = new Set(existOrders.map(o => (o.nomer_resi || '').trim().toUpperCase()).filter(Boolean));
+    const newOrders = fileOrders.filter(r => !r.nomer_resi || !existResi.has(r.nomer_resi.toUpperCase()));
+    const skippedResi = fileOrders.length - newOrders.length;
+
+    // 3. Customers: 1 baris per nomor HP. Tabel customers UNIQUE (user_id, wa_number),
+    //    jadi nomor yang sudah ada / muncul 2x di file dulu bikin SATU batch 500 baris gagal semua.
+    const existCusts = await sbGet('customers', `user_id=eq.${uid}&select=wa_number`);
+    const existPhones = new Set(existCusts.map(c => normalizePhone(c.wa_number)));
+    const custByPhone = new Map();
+    for (const r of newOrders) {
+      if (existPhones.has(r.nomer_hp)) continue;
+      const prev = custByPhone.get(r.nomer_hp);
+      if (!prev || (r.tanggal || '') >= (prev.tanggal || '')) custByPhone.set(r.nomer_hp, r); // ambil order terbaru
+    }
+    const custPayload = [...custByPhone.values()].map(r => ({
+      user_id:     uid,
       product_id:  prodId,
       nama:        r.nama_customer || '',
       wa_number:   r.nomer_hp || '',
@@ -1313,23 +1375,36 @@ async function doImport() {
       status:      'baru',
       catatan:     r.keluhan || null,
     }));
-    for (let i = 0; i < custPayload.length; i += 500) {
-      await sbPost('customers', custPayload.slice(i, i+500), { prefer: 'return=minimal,resolution=ignore-duplicates' });
-    }
+    const custRes = await insertInBatches('customers', custPayload);
 
-    // 2. Juga insert ke orders (untuk tracking resi + generate-schedules)
-    const orderPayload = importData.map(r => ({
+    // 4. Orders (sumber utama tracking resi + jadwal follow-up). Dulu error di sini di-.catch() diam-diam.
+    const orderPayload = newOrders.map(r => ({
       ...r,
-      user_id:    currentUser.id,
+      nomer_resi: r.nomer_resi || null,
+      user_id:    uid,
       product_id: prodId,
       ...(prodNama ? { produk: prodNama } : {})
     }));
-    for (let i = 0; i < orderPayload.length; i += 500) {
-      await sbPost('orders', orderPayload.slice(i, i+500), { prefer: 'return=minimal' }).catch(() => {});
+    const orderRes = await insertInBatches('orders', orderPayload);
+
+    const failed = orderRes.errors.length + custRes.errors.length;
+    let msg = `✅ ${orderRes.ok} order masuk, ${custRes.ok} customer baru`;
+    if (skippedResi) msg += `, ${skippedResi} dilewati (resi sudah ada)`;
+    if (failed) msg += `, ${failed} gagal`;
+    toast(msg, failed ? 'error' : 'success', 6000);
+
+    if (failed) {
+      const first = (orderRes.errors[0] || custRes.errors[0]);
+      const who   = first.row.nama_customer || first.row.nama || first.row.nomer_hp || first.row.wa_number || '';
+      console.warn('[import] gagal:', orderRes.errors, custRes.errors);
+      document.getElementById('import-err').textContent =
+        `${failed} baris gagal masuk. Contoh (${who}): ${shortErr(first.msg)}`;
+      document.getElementById('import-err').style.display = 'block';
+      if (!orderRes.ok && !custRes.ok) throw new Error(`Import gagal: ${shortErr(first.msg)}`);
+    } else {
+      closeImportModal();
     }
 
-    toast(`✅ ${custPayload.length} order berhasil diimport!`, 'success');
-    closeImportModal();
     await loadOrders();
     // Auto-track semua yang punya resi, lalu generate jadwal FU setelah tracking selesai
     await autoTrackPending().catch(e => console.warn('[autoTrackPending]', e));

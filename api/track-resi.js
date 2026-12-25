@@ -2,11 +2,39 @@
 // GET  /api/track-resi?resi=&ekspedisi=  → polling status dari Mengantar
 // POST /api/track-resi (x-webhook-secret) → terima forward dari akuisisitracking webhook
 
+// GET  /api/track-resi?mode=cron (Authorization: Bearer CRON_SECRET / x-cron-secret)
+//      → cron: lacak ulang resi yang belum sampai, update status, lalu buat jadwal FU info resi
+
 const { trackShipment, trackPos } = require('../lib/mengantar');
+const { generateSchedules, sbAll } = require('./_lib/schedules');
 
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
-const WEBHOOK_SECRET = process.env.TRACKING_WEBHOOK_SECRET || 'adsy-crm-track-2026';
+const CRON_SECRET = process.env.CRON_SECRET;
+// Terima secret dari TRACKING_WEBHOOK_SECRET (atau default lama kalau belum di-set)
+// dan juga WEBHOOK_SECRET, karena di Vercel yang ter-set baru WEBHOOK_SECRET.
+const WEBHOOK_SECRETS = [
+  process.env.TRACKING_WEBHOOK_SECRET || 'adsy-crm-track-2026',
+  process.env.WEBHOOK_SECRET,
+].filter(Boolean);
+
+// Buat jadwal FU langsung (tanpa HTTP ke /api/generate-schedules: fetch tanpa await
+// sering mati duluan saat function selesai, dan URL deployment Vercel diproteksi login).
+// Dijalankan dari cron saja (satu per satu per user) supaya tidak ada generate paralel
+// dari banyak webhook sekaligus.
+async function regenerateForUsers(userIds) {
+  const out = {};
+  for (const uid of [...new Set(userIds.filter(Boolean))]) {
+    try {
+      const r = await generateSchedules({ user_id: uid });
+      out[uid] = { created: r.created, skipped: r.skipped };
+    } catch (e) {
+      console.warn('[track-resi] generate-schedules failed:', uid, e.message);
+      out[uid] = { error: e.message };
+    }
+  }
+  return out;
+}
 
 async function sb(table, params = '', opts = {}) {
   const r = await fetch(`${SB_URL}/rest/v1/${table}${params ? '?' + params : ''}`, {
@@ -106,7 +134,7 @@ function normalizeCourier(raw) {
 // ── POST: webhook receiver dari akuisisitracking ─────────────────────────────
 async function handleWebhook(req, res) {
   const secret = req.headers['x-webhook-secret'];
-  if (secret !== WEBHOOK_SECRET) {
+  if (!secret || !WEBHOOK_SECRETS.includes(secret)) {
     return res.status(401).json({ error: 'Invalid secret' });
   }
 
@@ -151,26 +179,10 @@ async function handleWebhook(req, res) {
       ).catch(() => {});
     }
 
-    // Kalau SAMPAI → trigger generate-schedules
-    if (stage === 'SAMPAI') {
-      const userIds = [...new Set(orders.map(o => o.user_id).filter(Boolean))];
-      const baseUrl = req.headers['x-forwarded-proto'] && req.headers['x-forwarded-host']
-        ? `${req.headers['x-forwarded-proto']}://${req.headers['x-forwarded-host']}`
-        : process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '';
-
-      if (baseUrl) {
-        for (const uid of userIds) {
-          const pids = [...new Set(orders.filter(o => o.user_id === uid).map(o => o.product_id).filter(Boolean))];
-          for (const pid of (pids.length ? pids : [null])) {
-            fetch(`${baseUrl}/api/generate-schedules`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ user_id: uid, product_id: pid })
-            }).catch(e => console.warn('[track-resi webhook] generate-schedules failed:', e.message));
-          }
-        }
-      }
-    }
+    // Jadwal FU info resi (event_otw / event_sampai / setelah deliv) dibuat oleh cron
+    // GET /api/track-resi?mode=cron untuk semua order yang baru di-update di sini.
+    // Dulu webhook memanggil generate-schedules lewat fetch tanpa await → sering tidak jalan,
+    // dan hanya untuk SAMPAI (FU OTW tidak pernah dibuat).
 
     console.log(`[track-resi webhook] ${resi} → ${stage} (${status_category || '-'}), matched ${orders.length}`);
     return res.json({ ok: true, resi, stage, matched: orders.length });
@@ -206,12 +218,93 @@ async function handleGet(req, res) {
   }
 }
 
+// ── GET ?mode=cron: lacak ulang resi yang belum selesai ──────────────────────
+const CRON_BATCH       = 60;   // maks resi per run
+const CRON_CONCURRENCY = 5;
+const RETRACK_HOURS    = 3;    // resi yang sama dicek ulang paling cepat tiap 3 jam
+const MAX_AGE_DAYS     = 30;   // order lebih tua dari 30 hari tidak dilacak lagi
+const REGEN_WINDOW_MIN = 40;   // cron tiap 15 menit; jendela 40 menit supaya 1-2 run gagal tidak bikin terlewat
+
+async function trackOneResi(resi, ekspedisi) {
+  const eksKey = (ekspedisi || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const isPos  = eksKey === 'POS' || eksKey.includes('POSINDONESIA');
+  const raw = isPos ? await trackPos(resi) : await trackShipment(resi, normalizeCourier(ekspedisi));
+  return mapTrackingStage(raw);
+}
+
+async function handleCron(req, res) {
+  const auth = req.headers['authorization'] || '';
+  const ok = CRON_SECRET && (auth === `Bearer ${CRON_SECRET}` || req.headers['x-cron-secret'] === CRON_SECRET);
+  if (!ok) return res.status(401).json({ error: 'Unauthorized' });
+
+  const now       = new Date();
+  const nowIso    = now.toISOString();
+  const retrackAt = new Date(now.getTime() - RETRACK_HOURS * 3600 * 1000).toISOString();
+  const minDate   = new Date(now.getTime() - MAX_AGE_DAYS * 86400 * 1000).toISOString();
+  const results   = { checked: 0, changed: 0, failed: 0, stages: {}, schedules: null };
+
+  try {
+    const queue = await sb('orders',
+      `nomer_resi=not.is.null&ekspedisi=not.is.null` +
+      `&created_at=gte.${encodeURIComponent(minDate)}` +
+      `&and=(or(status_resi.is.null,status_resi.not.in.(SAMPAI,RETUR)),` +
+      `or(last_tracked_at.is.null,last_tracked_at.lt.${encodeURIComponent('"' + retrackAt + '"')}))` +
+      `&order=last_tracked_at.asc.nullsfirst&limit=${CRON_BATCH}` +
+      `&select=id,user_id,nomer_resi,ekspedisi,status_resi,nomer_hp,tgl_delivered`);
+
+    for (let i = 0; i < queue.length; i += CRON_CONCURRENCY) {
+      await Promise.all(queue.slice(i, i + CRON_CONCURRENCY).map(async (o) => {
+        if (!String(o.nomer_resi || '').trim()) return;
+        results.checked++;
+        let stage, step;
+        try {
+          ({ stage, step } = await trackOneResi(o.nomer_resi, o.ekspedisi));
+        } catch (e) {
+          results.failed++;
+          // tetap catat waktu cek supaya resi error tidak dicek terus tiap run
+          await sb('orders', `id=eq.${o.id}`, { method: 'PATCH', body: { last_tracked_at: nowIso } }).catch(() => {});
+          return;
+        }
+        results.stages[stage] = (results.stages[stage] || 0) + 1;
+        const patch = { status_resi: stage, status_resi_step: step || null, last_tracked_at: nowIso };
+        if (stage === 'SAMPAI' && !o.tgl_delivered) patch.tgl_delivered = nowIso.slice(0, 10);
+        await sb('orders', `id=eq.${o.id}`, { method: 'PATCH', body: patch }).catch(e =>
+          console.warn('[track-resi cron] update order failed:', o.id, e.message));
+
+        if (stage !== o.status_resi) {
+          results.changed++;
+          if (stage === 'SAMPAI' && o.nomer_hp) {
+            await sb('customers',
+              `wa_number=eq.${encodeURIComponent(o.nomer_hp)}&user_id=eq.${o.user_id}`,
+              { method: 'PATCH', body: { tgl_delivered: nowIso.slice(0, 10), updated_at: nowIso } }
+            ).catch(() => {});
+          }
+        }
+      }));
+    }
+
+    // Buat jadwal FU untuk semua user yang order-nya ter-update sejak run sebelumnya
+    // (dari cron ini maupun dari webhook akuisisitracking). Aman diulang: dedup_key.
+    const since = new Date(now.getTime() - REGEN_WINDOW_MIN * 60 * 1000).toISOString();
+    const touched = await sbAll('orders',
+      `last_tracked_at=gte.${encodeURIComponent(since)}&select=user_id&order=id.asc`);
+    const userIds = [...new Set(touched.map(o => o.user_id).filter(Boolean))];
+    if (userIds.length) results.schedules = await regenerateForUsers(userIds);
+    console.log('[track-resi cron]', JSON.stringify({ ...results, queue: queue.length }));
+    return res.json({ ok: true, queue: queue.length, ...results });
+  } catch (e) {
+    console.error('[track-resi cron] Error:', e.message);
+    return res.status(500).json({ error: e.message, ...results });
+  }
+}
+
 // ── Router ────────────────────────────────────────────────────────────────────
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method === 'POST') return handleWebhook(req, res);
+  if (req.method === 'GET' && req.query && req.query.mode === 'cron') return handleCron(req, res);
   if (req.method === 'GET')  return handleGet(req, res);
   return res.status(405).json({ error: 'Method not allowed' });
 };

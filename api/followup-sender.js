@@ -44,6 +44,18 @@ async function sb(table, params = '', opts = {}) {
   try { return JSON.parse(text); } catch { return text; }
 }
 
+// Supabase maksimal 1000 baris per request → ambil per halaman
+async function sbAll(table, params = '') {
+  let all = [];
+  for (let page = 0; page < 200; page++) {
+    const rows = await sb(table, `${params}&limit=1000&offset=${page * 1000}`);
+    if (!Array.isArray(rows)) return rows;
+    all = all.concat(rows);
+    if (rows.length < 1000) break;
+  }
+  return all;
+}
+
 async function sendWA(sessionId, to, text, imageUrl = null) {
   const r = await fetch(`${BAILEYS}/send`, {
     method: 'POST',
@@ -232,6 +244,25 @@ function shouldSendNow(schedule, customer) {
   return currentHour >= sendHour;
 }
 
+// Kunci jadwal sebelum kirim: hanya 1 runner (Vercel cron / VPS / klik manual) yang
+// berhasil ubah pending → sent. Runner lain dapat 0 baris → lewati, jadi tidak dobel kirim.
+// Kalau kirim gagal, blok catch mengubah status jadi 'failed'.
+async function claimSchedule(table, id) {
+  const rows = await sb(table, `id=eq.${id}&status=eq.pending`, {
+    method: 'PATCH', prefer: 'return=representation',
+    body: { status: 'sent', sent_at: new Date().toISOString() }
+  });
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+// Vercel Cron memanggil GET dengan header Authorization: Bearer <CRON_SECRET>;
+// VPS / manual pakai POST + header x-cron-secret.
+function isAuthorized(req) {
+  if (!CRON_SECRET) return false;
+  const auth = req.headers['authorization'] || '';
+  return req.headers['x-cron-secret'] === CRON_SECRET || auth === `Bearer ${CRON_SECRET}`;
+}
+
 function randomDelay() {
   const ms = Math.floor(Math.random() * (DELAY_MAX_MS - DELAY_MIN_MS + 1)) + DELAY_MIN_MS;
   return new Promise(r => setTimeout(r, ms));
@@ -244,9 +275,9 @@ module.exports = async function handler(req, res) {
   }
 
   _userAICache = {}; // Reset cache tiap invocation
-  const secret = req.headers['x-cron-secret'];
-  if (secret !== CRON_SECRET) return res.status(401).json({ error: 'Unauthorized' });
-  if (req.method !== 'POST') return res.status(405).end();
+  if (!isAuthorized(req)) return res.status(401).json({ error: 'Unauthorized' });
+  if (req.method !== 'POST' && req.method !== 'GET') return res.status(405).end();
+  req.query = req.query || {};
 
   // ── MODE CLOSING FU ─────────────────────────────────────────
   if (req.query.mode === 'closing') {
@@ -254,6 +285,7 @@ module.exports = async function handler(req, res) {
   }
 
   const today     = new Date().toISOString().slice(0, 10);
+  const staleCutoff = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
   const forceMode = req.query.force === 'true' || req.body?.force === true;
   const results   = { sent: 0, failed: 0, skipped: 0, skipped_timing: 0, details: [], force: forceMode };
 
@@ -283,8 +315,8 @@ module.exports = async function handler(req, res) {
       sentSet.add(dedupKey);
     }
     // Juga cek yang sudah sent di DB (dari run sebelumnya)
-    const existSent = await sb('followup_schedule',
-      `status=eq.sent&select=customer_id,rule_nama,product_id&limit=50000`);
+    const existSent = await sbAll('followup_schedule',
+      `status=eq.sent&select=customer_id,rule_nama,product_id&order=id.asc`);
     for (const e of existSent) {
       sentSet.add(`${e.customer_id}__${e.rule_nama}__${e.product_id || ''}`);
     }
@@ -369,6 +401,20 @@ module.exports = async function handler(req, res) {
         ).catch(() => []);
         const order = orders[0] || null;
 
+        // Jadwal yang sudah lewat >3 hari tidak dikirim lagi (backlog lama waktu cron belum jalan)
+        if (s.scheduled_date && s.scheduled_date < staleCutoff) {
+          await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
+          results.skipped++;
+          results.details.push({ customer: customer.nama, status: 'skipped', reason: 'kadaluarsa' });
+          continue;
+        }
+        // Info OTW tidak relevan lagi kalau paket sudah sampai / retur
+        if (rule?.tipe === 'event_otw' && ['SAMPAI', 'RETUR'].includes(order?.status_resi)) {
+          await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
+          results.skipped++;
+          results.details.push({ customer: customer.nama, status: 'skipped', reason: 'sudah_sampai' });
+          continue;
+        }
         // Skip rule sebelum_deliv kalau paket sudah SAMPAI — pesan "dalam perjalanan" tidak relevan
         if (rule?.tipe === 'sebelum_deliv' && order?.status_resi === 'SAMPAI') {
           await sb('followup_schedule', `id=eq.${s.id}`, { method: 'PATCH', body: { status: 'skipped' } });
@@ -397,6 +443,10 @@ module.exports = async function handler(req, res) {
           sessionId = prod[0]?.wa_session_id || s.user_id;
         }
 
+        if (!(await claimSchedule('followup_schedule', s.id))) {
+          results.details.push({ customer: customer.nama, status: 'skipped', reason: 'sudah_diproses_runner_lain' });
+          continue;
+        }
         await sendWA(sessionId, customer.wa_number, pesan, pesanImage || null);
 
         // Buat / update conversation
@@ -489,8 +539,8 @@ module.exports = async function handler(req, res) {
       if (pelangganSchedules.length) {
         // Dedup pelanggan
         const pSentSet = new Set();
-        const pExistSent = await sb('followup_schedule_pelanggan',
-          `status=eq.sent&select=customer_id,rule_nama,product_id&limit=10000`);
+        const pExistSent = await sbAll('followup_schedule_pelanggan',
+          `status=eq.sent&select=customer_id,rule_nama,product_id&order=id.asc`);
         for (const e of pExistSent) pSentSet.add(`${e.customer_id}__${e.rule_nama}__${e.product_id || ''}`);
 
         const pActive = pelangganSchedules.filter(s => {
@@ -567,6 +617,10 @@ module.exports = async function handler(req, res) {
               sessionId = prod[0]?.wa_session_id || s.user_id;
             }
 
+            if (!(await claimSchedule('followup_schedule_pelanggan', s.id))) {
+              results.details.push({ customer: customer.nama, status: 'skipped', reason: 'sudah_diproses_runner_lain', source: 'pelanggan' });
+              continue;
+            }
             await sendWA(sessionId, customer.wa_number, pesan, pesanImage || null);
 
             // Conversation

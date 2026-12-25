@@ -1,19 +1,23 @@
 {
   "functions": {
-    "api/track-resi.js": { "maxDuration": 15 },
+    "api/track-resi.js": { "maxDuration": 300 },
     "api/webhook-baileys.js": { "maxDuration": 60, "memory": 1024 },
-    "api/followup-sender.js": { "maxDuration": 60 },
+    "api/followup-sender.js": { "maxDuration": 300 },
     "api/import.js": { "maxDuration": 60 },
     "api/save-settings.js": { "maxDuration": 30 },
     "api/baileys-proxy.js": { "maxDuration": 30 },
     "api/config.js": { "maxDuration": 10 },
-    "api/generate-schedules.js": { "maxDuration": 60 },
+    "api/generate-schedules.js": { "maxDuration": 300 },
     "api/generate-schedules-pelanggan.js": { "maxDuration": 60 }
   },
   "crons": [
     {
       "path": "/api/followup-sender",
-      "schedule": "0 2 * * *"
+      "schedule": "*/5 0-14 * * *"
+    },
+    {
+      "path": "/api/track-resi?mode=cron",
+      "schedule": "*/15 * * * *"
     }
   ],
   "redirects": [
