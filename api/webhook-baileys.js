@@ -15,6 +15,7 @@ const { hitungRepeat, cekCodRepeat } = require('./_lib/repeat-calc');
 const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = require('./_lib/komplain');
 const { safeEqual } = require('./_lib/auth');
 const { phoneInFilter } = require('./_lib/phone');
+const { simpanBuktiTF, tandaiMenungguBukti } = require('./_lib/bukti-tf');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -994,20 +995,26 @@ module.exports = async function handler(req, res) {
                   type: 'text',
                   text: `Analisa gambar ini. Kemungkinan tipenya:
 1. KTP (Kartu Tanda Penduduk) Indonesia
-2. Gambar produk / foto unboxing / testimoni
-3. Lainnya
+2. Bukti transfer / bukti pembayaran (struk ATM, screenshot m-banking, e-wallet, QRIS berhasil)
+3. Gambar produk / foto unboxing / testimoni
+4. Lainnya
 
 Jawab dalam format JSON:
 {
-  "tipe": "ktp" atau "foto_produk" atau "lainnya",
+  "tipe": "ktp" atau "bukti_tf" atau "foto_produk" atau "lainnya",
   "keterangan": "penjelasan singkat isi gambar",
   "ktp": {
     "nama": "nama lengkap di KTP",
     "kota": "kota atau kabupaten"
-  }
+  },
+  "nominal": angka nominal transfer tanpa titik/Rp (mis. 185000),
+  "bank": "bank / e-wallet pengirim",
+  "tanggal": "tanggal transfer seperti tertulis",
+  "nama_pengirim": "nama pengirim kalau terlihat"
 }
 
-Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
+Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.
+Field "nominal", "bank", "tanggal", "nama_pengirim" hanya diisi jika tipe = "bukti_tf", selainnya null.`,
                 },
               ],
             }],
@@ -1027,6 +1034,8 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
     const msgText = message || (imageAnalysis
       ? imageAnalysis.tipe === 'ktp'
         ? `[KTP terkirim — ${imageAnalysis.ktp?.nama || 'nama tidak terbaca'}]`
+        : imageAnalysis.tipe === 'bukti_tf'
+        ? `[Gambar terkirim — Bukti TF${imageAnalysis.nominal ? ` Rp ${Number(String(imageAnalysis.nominal).replace(/\D/g, '') || 0).toLocaleString('id-ID')}` : ''}${imageAnalysis.bank ? ` · ${imageAnalysis.bank}` : ''}]`
         : `[Gambar terkirim — ${imageAnalysis.keterangan || messageType}]`
       : `[${messageType}]`);
     const savedMsg = await saveMessage(conversation.id, 'customer', msgText, msgId);
@@ -1036,6 +1045,21 @@ Field "ktp" hanya diisi jika tipe = "ktp", selainnya null.`,
     if (msgId && !savedMsgId) {
       console.log(`[dedup] msg_id ${msgId} sudah disimpan request lain, skip balas`);
       return res.status(200).json({ ok: true, skipped: 'duplicate_msgid_race' });
+    }
+
+    // ── QC Transfer: bukti TF untuk repeat order Transfer ─────────
+    // Dijalankan SEBELUM debounce/eskalasi: kalau customer kirim bukti lalu langsung "done",
+    // request gambar ini bisa di-skip debounce — bukti tetap harus tercatat.
+    let buktiQC = null;
+    if (messageType === 'image' && mediaUrl) {
+      buktiQC = await simpanBuktiTF({ userId, customer, imageAnalysis, mediaUrl });
+      if (buktiQC && userGroupJid) {
+        const o = buktiQC.order;
+        const fmt = v => `Rp ${Math.round(Number(v) || 0).toLocaleString('id-ID')}`;
+        const cek = buktiQC.cocok === true ? 'cocok ✅' : buktiQC.cocok === false ? 'BEDA ⚠️' : 'belum terbaca ❓';
+        const notifQC = `🧾 *BUKTI TRANSFER MASUK*\n\n👤 ${customer.nama || wa_number}\n📦 ${o.product_nama || product?.nama || '-'} × ${o.qty || 1}\n💰 Total order: ${o.total_harga ? fmt(o.total_harga) : '-'}\n💳 Nominal di bukti: ${buktiQC.nominal ? fmt(buktiQC.nominal) : '?'} (${cek})\n📞 ${wa_number}\n\nCek & ACC di halaman QC Transfer CRM.`;
+        sendWA(waSession, userGroupJid, notifQC, true).catch(e => console.error('[qc-tf] Notif grup gagal:', e.message));
+      }
     }
 
     // Log objeksi closing — hanya kalau customer sudah pernah tunjukkan intent beli (close_intent_at set)
@@ -1359,9 +1383,11 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
     const history = await getContextMessages(conversation.id, null, historyLimit);
 
     // ── Inject hasil analisa gambar ke history ────────────────
-    if (imageAnalysis) {
+    if (imageAnalysis || buktiQC) {
       let notif;
-      if (imageAnalysis.tipe === 'ktp') {
+      if (buktiQC) {
+        notif = `[SISTEM] Customer kirim bukti transfer untuk repeat order${buktiQC.nominal ? ` (nominal terbaca Rp ${buktiQC.nominal.toLocaleString('id-ID')})` : ''}. Bukti sudah dicatat dan sedang dicek tim. Ucapkan terima kasih, bilang bukti sedang dicek dan pesanan diproses setelah pembayaran dikonfirmasi. JANGAN bilang pembayaran sudah diterima/lunas.`;
+      } else if (imageAnalysis.tipe === 'ktp') {
         const ktp = imageAnalysis.ktp || {};
         notif = `[SISTEM] Customer kirim foto KTP.\nNama: ${ktp.nama || '?'} | Kota: ${ktp.kota || '?'}\nSampaikan bahwa data sudah tercatat dan lanjutkan percakapan dengan natural.`;
         if (ktp.nama && ktp.nama !== customer.nama) {
@@ -1458,7 +1484,7 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
         if (skipDup) {
           console.log(`[REPEAT_ORDER] Skip semua (insert+rekap+notif): duplikat dalam 24 jam untuk ${customer.nama}`);
         } else {
-          await sbPost('repeat_orders', {
+          const insertedRO = await sbPost('repeat_orders', {
             user_id:         userId,
             customer_id:     customer.id,
             conversation_id: conversation.id,
@@ -1482,11 +1508,18 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
             repeat_ongkir_asli: null,
           });
           console.log(`[REPEAT_ORDER] Saved: ${customer.nama} × ${qty}`);
+          // Transfer → masuk antrian QC Transfer (menunggu foto bukti dari customer).
+          // Di-update terpisah supaya insert order tetap jalan walau SQL QC belum dijalankan.
+          if (bayar === 'transfer') await tandaiMenungguBukti(insertedRO?.[0]?.id, userId);
 
           // ── Kirim rekap pesanan ke customer ──
           const bayarLabel = bayar === 'cod' ? `COD via ${ekspedisiDB || '-'}` : bayar === 'transfer' ? 'Transfer' : '-';
           const totalStr   = total ? `Rp ${total.toLocaleString('id-ID')}` : '-';
-          const rekap = `*Nama:* ${customer.nama || wa_number}\n*No HP:* ${wa_number}\n*Alamat Lengkap:* ${alamatStr || '-'}\n\n*Produk:* ${product?.nama || '-'}\n*Jumlah Pesanan:* ${qty} pcs\n*Pembayaran:* ${bayarLabel}\n*Total Pembayaran:* ${totalStr}\n\nTerima kasih kak sudah berbelanja lagi 😊🙏\nPesanan akan segera kami proses ya kak!`;
+          const rekap = `*Nama:* ${customer.nama || wa_number}\n*No HP:* ${wa_number}\n*Alamat Lengkap:* ${alamatStr || '-'}\n\n*Produk:* ${product?.nama || '-'}\n*Jumlah Pesanan:* ${qty} pcs\n*Pembayaran:* ${bayarLabel}\n*Total Pembayaran:* ${totalStr}\n\nTerima kasih kak sudah berbelanja lagi 😊🙏\n` +
+            (bayar === 'transfer'
+              ? (userRekening ? `\nSilakan transfer ke:\n${userRekening}\n` : '') +
+                `\nSetelah transfer, kirim foto bukti transfernya di sini ya kak. Pesanan kami proses setelah pembayaran dicek 🙏`
+              : `Pesanan akan segera kami proses ya kak!`);
 
           const rekapTerkirim = await sendWA(waSession, reply_jid || wa_number, rekap, true).then(() => true).catch(e => {
             console.error('[REPEAT_ORDER] Gagal kirim rekap:', e.message); return false;

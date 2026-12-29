@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<link rel="icon" type="image/png" href="img/logo-adsy.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>All Order — AI CRM Adsy</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+.bdg { display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:20px; font-size:11px; font-weight:600; white-space:nowrap; }
+.bdg-gray   { background:rgba(100,116,139,.1); color:#94a3b8; border:1px solid rgba(100,116,139,.2); }
+.bdg-blue   { background:rgba(59,130,246,.1);  color:#60a5fa; border:1px solid rgba(59,130,246,.2); }
+.bdg-green  { background:rgba(16,185,129,.1);  color:#34d399; border:1px solid rgba(16,185,129,.2); }
+.bdg-amber  { background:rgba(245,158,11,.1);  color:#fbbf24; border:1px solid rgba(245,158,11,.2); }
+.bdg-red    { background:rgba(239,68,68,.1);   color:#f87171; border:1px solid rgba(239,68,68,.2); }
+.bdg-purple { background:rgba(167,139,250,.12); color:#a78bfa; border:1px solid rgba(167,139,250,.25); }
+body.light .bdg-gray{color:#64748b} body.light .bdg-blue{color:#2563eb} body.light .bdg-green{color:#059669}
+body.light .bdg-amber{color:#d97706} body.light .bdg-red{color:#dc2626} body.light .bdg-purple{color:#7c3aed}
+
+.cust-name { font-weight:600; color:var(--text); font-size:13px; }
+.sub { font-size:11px; color:var(--text-2); margin-top:2px; }
+.mono { font-family:monospace; font-size:12px; }
+.filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+.filters select, .filters input[type=date] { padding:7px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:12px; background:var(--bg); color:var(--text); outline:none; }
+body.light .filters select, body.light .filters input[type=date] { background:#fff; border-color:#e2e8f0; color:#0f172a; }
+
+table { width:100%; border-collapse:collapse; }
+table th, table td { padding:11px 12px; text-align:left; vertical-align:middle; }
+table th { font-size:11px; text-transform:uppercase; color:var(--text-2); font-weight:600; letter-spacing:.3px; border-bottom:1px solid var(--border); white-space:nowrap; }
+table td { font-size:13px; border-bottom:1px solid var(--border); }
+tbody tr { cursor:pointer; } tbody tr:hover { background:rgba(59,130,246,.04); }
+
+.dgrid { display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; }
+.dgrid .k { font-size:11px; color:var(--text-2); } .dgrid .v { font-size:13px; font-weight:600; color:var(--text); word-break:break-word; }
+.dsec { font-size:11px; font-weight:700; color:var(--text-2); text-transform:uppercase; letter-spacing:.4px; margin:16px 0 8px; }
+.money { display:flex; justify-content:space-between; font-size:13px; padding:4px 0; color:var(--text); }
+.money.total { border-top:1px solid var(--border); margin-top:4px; padding-top:8px; font-weight:700; }
+</style>
+</head>
+<body>
+<script src="js/auth-fetch.js"></script>
+<script>if(localStorage.getItem('cs_theme')!=='dark')document.body.classList.add('light');</script>
+<div class="app-layout">
+  <div id="sidebar"></div>
+
+  <div class="main-content">
+    <div class="page-header">
+      <div>
+        <div class="page-title">📋 All Order</div>
+        <div class="page-sub">Semua order toko: order dari CS (impor) dan repeat order dari AI CRM</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="text" class="search-input" id="f-q" placeholder="🔍 Nama, nomor, produk, resi..." oninput="page=1;render()">
+        <button class="btn btn-ghost btn-sm" onclick="exportCSV()">⬇ Export CSV</button>
+        <button class="btn btn-ghost btn-sm" onclick="load()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="page-body">
+      <div class="stats-row">
+        <div class="stat-card"><div class="stat-label">Order</div><div class="stat-val" id="st-n">-</div></div>
+        <div class="stat-card"><div class="stat-label">Total nilai order</div><div class="stat-val" id="st-omzet" style="font-size:18px">-</div></div>
+        <div class="stat-card"><div class="stat-label">Repeat order AI</div><div class="stat-val" id="st-ro" style="color:#a78bfa">-</div></div>
+        <div class="stat-card"><div class="stat-label">Belum dikirim</div><div class="stat-val" id="st-belum" style="color:#f59e0b">-</div></div>
+        <div class="stat-card"><div class="stat-label">Sampai</div><div class="stat-val" id="st-sampai" style="color:#22c55e">-</div></div>
+        <div class="stat-card"><div class="stat-label">Retur / bermasalah</div><div class="stat-val" id="st-retur" style="color:#ef4444">-</div></div>
+      </div>
+
+      <div class="filters">
+        <select id="f-periode" onchange="onPeriode()">
+          <option value="hari">Hari ini</option>
+          <option value="7">7 hari terakhir</option>
+          <option value="30" selected>30 hari terakhir</option>
+          <option value="bulan">Bulan ini</option>
+          <option value="bulan_lalu">Bulan lalu</option>
+          <option value="semua">Semua tanggal</option>
+          <option value="custom">Pilih tanggal…</option>
+        </select>
+        <span id="f-custom" style="display:none;gap:6px;align-items:center">
+          <input type="date" id="f-dari" onchange="page=1;render()"> <span class="text-dim text-sm">s/d</span> <input type="date" id="f-sampai" onchange="page=1;render()">
+        </span>
+        <select id="f-sumber" onchange="page=1;render()">
+          <option value="">Semua sumber</option>
+          <option value="impor">Order CS (impor)</option>
+          <option value="repeat">Repeat order AI</option>
+        </select>
+        <select id="f-bayar" onchange="page=1;render()">
+          <option value="">Semua pembayaran</option>
+          <option value="COD">COD</option>
+          <option value="Transfer">Transfer</option>
+          <option value="Lainnya">Lainnya</option>
+        </select>
+        <select id="f-status" onchange="page=1;render()">
+          <option value="">Semua status</option>
+          <option value="belum">Belum dikirim</option>
+          <option value="jalan">Dalam pengiriman</option>
+          <option value="sampai">Sampai</option>
+          <option value="retur">Retur</option>
+          <option value="masalah">Bermasalah</option>
+        </select>
+      </div>
+
+      <div class="table-wrap" id="table-wrap">
+        <div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat order...</div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px">
+        <div class="text-dim text-sm" id="page-info">-</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm" id="btn-prev" onclick="changePage(-1)">← Prev</button>
+          <button class="btn btn-ghost btn-sm" id="btn-next" onclick="changePage(1)">Next →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: detail order -->
+<div class="modal-overlay" id="m-detail" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <div><div class="modal-title" id="md-title">Detail order</div><div class="sub" id="md-sub"></div></div>
+      <button class="modal-close" onclick="document.getElementById('m-detail').classList.remove('open')">&times;</button>
+    </div>
+    <div class="modal-body" id="md-body"></div>
+    <div class="modal-footer" id="md-footer"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+function escH(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function rp(n) { return n === null || n === undefined || n === '' ? '-' : 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); }
+function normHP(wa) {
+  let n = String(wa || '').split('@')[0].replace(/\D/g, '');
+  if (!n) return '';
+  if (n.startsWith('00')) n = n.slice(2);
+  if (n.startsWith('0')) n = '62' + n.slice(1);
+  if (!n.startsWith('62')) n = '62' + n;
+  return n;
+}
+function fmtHp(raw) {
+  let n = normHP(raw);
+  if (!n) return '-';
+  n = '0' + n.slice(2);
+  return n.replace(/^(\d{4})(\d{4})(\d+)$/, '$1-$2-$3');
+}
+// Tanggal lokal WIB (YYYY-MM-DD)
+function ymdWIB(d) { return new Date(new Date(d).getTime() + 7 * 3600e3).toISOString().slice(0, 10); }
+function fmtTgl(ymd) {
+  if (!ymd) return '-';
+  return new Date(ymd + 'T00:00:00').toLocaleDateString('id-ID', { day:'numeric', month:'short', year:'numeric' });
+}
+function fmtDT(iso) { return iso ? new Date(iso).toLocaleString('id-ID', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '-'; }
+function alamatStr(a) {
+  if (!a) return '';
+  if (typeof a === 'string') return a;
+  return [a.jalan || a.alamat, a.kelurahan, a.kecamatan, a.kabupaten || a.kota, a.provinsi, a.kodePos || a.kode_pos].filter(Boolean).join(', ');
+}
+</script>
+<script src="js/app.js"></script>
+<script src="js/prod-switcher.js"></script>
+<script>
+const PAGE_SIZE = 25;
+let user = null, all = [], page = 1, viewList = [];
+
+const STATUS_INFO = {
+  belum:   ['bdg-amber', 'Belum dikirim'],
+  jalan:   ['bdg-blue',  'Dalam pengiriman'],
+  sampai:  ['bdg-green', 'Sampai'],
+  retur:   ['bdg-red',   'Retur'],
+  masalah: ['bdg-red',   'Bermasalah'],
+};
+const RESI_LABEL = { DIKIRIM: 'Dikirim', OTW: 'OTW', KOTA_TUJUAN: 'Di kota tujuan', SAMPAI: 'Sampai', RETUR: 'Retur', BERMASALAH: 'Bermasalah' };
+const QC_LABEL = { menunggu_bukti: 'menunggu bukti TF', perlu_cek: 'bukti TF perlu dicek', acc: 'TF di-ACC', ditolak: 'bukti TF ditolak' };
+
+function metode(raw) {
+  const v = String(raw || '').trim();
+  if (/cod/i.test(v)) return 'COD';
+  if (/^(tf|transfer)$/i.test(v) || /transfer/i.test(v)) return 'Transfer';
+  return v ? 'Lainnya' : '-';
+}
+function grupStatusResi(s, adaResi) {
+  const v = String(s || '').toUpperCase();
+  if (v === 'SAMPAI') return 'sampai';
+  if (v === 'RETUR') return 'retur';
+  if (v === 'BERMASALAH') return 'masalah';
+  if (v || adaResi) return 'jalan';
+  return 'belum';
+}
+
+// Satukan baris orders (impor CS) dan repeat_orders (AI) ke satu bentuk
+function dariOrder(o) {
+  const qty = Number(o.jumlah_produk || o.qty || 1);
+  const ongkir = Math.max(0, Number(o.ongkir || 0) - Number(o.potongan_ongkir || 0));
+  const fee = Math.max(0, Number(o.admin || 0) - Number(o.potongan_admin || 0));
+  const harga = Number(o.harga_produk || 0);
+  const total = Number(o.jumlah_cod || 0) || (harga ? harga + ongkir : null);
+  const produk = [o.produk && `${o.produk}${qty > 1 ? ' ×' + qty : ''}`, o.produk_2 && `${o.produk_2}${o.jumlah_produk_2 > 1 ? ' ×' + o.jumlah_produk_2 : ''}`].filter(Boolean).join(' + ');
+  const alamat = [o.alamat, o.kelurahan, o.kecamatan, o.kabupaten, o.provinsi].filter(Boolean).join(', ');
+  return {
+    key: 'o:' + o.id, sumber: 'impor', raw: o,
+    tgl: o.tanggal || (o.created_at ? ymdWIB(o.created_at) : null),
+    nama: o.nama_customer, hp: o.nomer_hp, produk, qty,
+    bayarRaw: o.payment, bayar: metode(o.payment),
+    harga, ongkir, fee, total,
+    kurir: o.ekspedisi, resi: o.nomer_resi,
+    grup: grupStatusResi(o.status_resi, !!o.nomer_resi),
+    statusLabel: RESI_LABEL[String(o.status_resi || '').toUpperCase()] || (o.nomer_resi ? 'Dikirim' : 'Belum ada resi'),
+    alamat, cs: o.cs, adv: o.adv, keluhan: o.keluhan, promo: o.promo,
+    conversation_id: null,
+  };
+}
+function dariRepeat(r) {
+  const grup = r.status === 'selesai' ? 'sampai' : r.status === 'dikirim' ? 'jalan' : 'belum';
+  return {
+    key: 'r:' + r.id, sumber: 'repeat', raw: r,
+    tgl: r.created_at ? ymdWIB(r.created_at) : null,
+    nama: r.customer_nama, hp: r.customer_phone,
+    produk: `${r.product_nama || '-'}${r.qty > 1 ? ' ×' + r.qty : ''}`, qty: Number(r.qty || 1),
+    bayarRaw: r.bayar, bayar: metode(r.bayar),
+    harga: null, ongkir: null, fee: null, total: r.total_harga != null ? Number(r.total_harga) : null,
+    kurir: r.ekspedisi, resi: r.nomer_resi,
+    grup,
+    statusLabel: (r.status === 'selesai' ? 'Selesai' : r.status === 'dikirim' ? 'Dikirim' : 'Menunggu dikirim') + (r.qc_status ? ` · ${QC_LABEL[r.qc_status] || r.qc_status}` : ''),
+    alamat: alamatStr(r.alamat), conversation_id: r.conversation_id,
+  };
+}
+
+async function init() {
+  await initConfig();
+  user = requireAuth();
+  if (!user) return;
+  renderSidebar('all-orders');
+  checkBotStatus();
+  await load();
+}
+
+async function load() {
+  document.getElementById('table-wrap').innerHTML = '<div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat order...</div>';
+  sbCacheClear('orders'); sbCacheClear('repeat_orders');
+  const prodId = window.__activeProductFilter;
+  const prodQ  = prodId ? `&product_id=eq.${prodId}` : '';
+  try {
+    const [orders, repeats] = await Promise.all([
+      sbGet('orders', `user_id=eq.${user.id}${prodQ}&order=tanggal.desc,created_at.desc&select=*`),
+      sbGet('repeat_orders', `user_id=eq.${user.id}${prodQ}&order=created_at.desc&select=*`).catch(() => []),
+    ]);
+    const list = orders.map(dariOrder);
+    // Repeat order yang resinya sudah diisi (halaman Pelanggan) juga tersimpan di orders.
+    // Tampilkan sekali saja: baris orders-nya ditandai sebagai repeat AI.
+    const byResi = new Map();
+    list.forEach(x => { if (x.resi) byResi.set(String(x.resi).trim().toUpperCase(), x); });
+    for (const r of repeats) {
+      const twin = r.nomer_resi && byResi.get(String(r.nomer_resi).trim().toUpperCase());
+      if (twin) {
+        twin.sumber = 'repeat';
+        twin.conversation_id = r.conversation_id;
+        twin.repeatRaw = r;
+        if (twin.total == null && r.total_harga != null) twin.total = Number(r.total_harga);
+        if (r.qc_status) twin.statusLabel += ` · ${QC_LABEL[r.qc_status] || r.qc_status}`;
+      } else {
+        list.push(dariRepeat(r));
+      }
+    }
+    list.sort((a, b) => String(b.tgl || '').localeCompare(String(a.tgl || '')) ||
+      String(b.raw.created_at || '').localeCompare(String(a.raw.created_at || '')));
+    all = list;
+    render();
+  } catch (e) {
+    document.getElementById('table-wrap').innerHTML = `<div class="empty-state"><div class="text-red">Gagal memuat: ${escH(e.message)}</div></div>`;
+  }
+}
+
+function onPeriode() {
+  const custom = document.getElementById('f-periode').value === 'custom';
+  document.getElementById('f-custom').style.display = custom ? 'inline-flex' : 'none';
+  if (custom && !document.getElementById('f-dari').value) {
+    document.getElementById('f-dari').value = ymdWIB(Date.now() - 6 * 864e5);
+    document.getElementById('f-sampai').value = ymdWIB(Date.now());
+  }
+  page = 1; render();
+}
+
+function rentang() {
+  const p = document.getElementById('f-periode').value;
+  const today = ymdWIB(Date.now());
+  if (p === 'semua') return [null, null];
+  if (p === 'hari') return [today, today];
+  if (p === '7' || p === '30') return [ymdWIB(Date.now() - (Number(p) - 1) * 864e5), today];
+  if (p === 'bulan') return [today.slice(0, 8) + '01', today];
+  if (p === 'bulan_lalu') {
+    const [y, m] = today.split('-').map(Number);
+    const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+    const last = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const mm = String(pm).padStart(2, '0');
+    return [`${py}-${mm}-01`, `${py}-${mm}-${last}`];
+  }
+  return [document.getElementById('f-dari').value || null, document.getElementById('f-sampai').value || null];
+}
+
+function filtered() {
+  const [dari, sampai] = rentang();
+  const sumber = document.getElementById('f-sumber').value;
+  const bayar  = document.getElementById('f-bayar').value;
+  const status = document.getElementById('f-status').value;
+  const q = document.getElementById('f-q').value.toLowerCase().trim();
+  const qDigits = q.replace(/\D/g, '');
+  return all.filter(x => {
+    if (dari && (!x.tgl || x.tgl < dari)) return false;
+    if (sampai && (!x.tgl || x.tgl > sampai)) return false;
+    if (sumber && x.sumber !== sumber) return false;
+    if (bayar && x.bayar !== bayar) return false;
+    if (status && x.grup !== status) return false;
+    if (q) {
+      const hay = `${x.nama} ${x.produk} ${x.resi} ${x.kurir} ${x.alamat} ${x.cs || ''}`.toLowerCase();
+      const hp = normHP(x.hp);
+      const hpHit = qDigits.length >= 4 && (hp.includes(qDigits) || ('0' + hp.slice(2)).includes(qDigits));
+      if (!hay.includes(q) && !hpHit) return false;
+    }
+    return true;
+  });
+}
+
+function render() {
+  viewList = filtered();
+  const n = viewList.length;
+  document.getElementById('st-n').textContent      = n.toLocaleString('id-ID');
+  document.getElementById('st-omzet').textContent  = rp(viewList.reduce((s, x) => s + (x.total || 0), 0));
+  document.getElementById('st-ro').textContent     = viewList.filter(x => x.sumber === 'repeat').length;
+  document.getElementById('st-belum').textContent  = viewList.filter(x => x.grup === 'belum').length;
+  document.getElementById('st-sampai').textContent = viewList.filter(x => x.grup === 'sampai').length;
+  document.getElementById('st-retur').textContent  = viewList.filter(x => x.grup === 'retur' || x.grup === 'masalah').length;
+
+  const totalPages = Math.max(1, Math.ceil(n / PAGE_SIZE));
+  if (page > totalPages) page = 1;
+  const start = (page - 1) * PAGE_SIZE;
+  const items = viewList.slice(start, start + PAGE_SIZE);
+  document.getElementById('page-info').textContent = `Halaman ${page} / ${totalPages} · ${n.toLocaleString('id-ID')} order`;
+  document.getElementById('btn-prev').disabled = page <= 1;
+  document.getElementById('btn-next').disabled = page >= totalPages;
+
+  if (!items.length) {
+    document.getElementById('table-wrap').innerHTML = `<div class="empty-state"><div class="empty-icon">📋</div><div class="empty-title">Tidak ada order</div><div class="empty-sub">Coba ganti periode atau filter</div></div>`;
+    return;
+  }
+  document.getElementById('table-wrap').innerHTML = `
+    <table>
+      <thead><tr>
+        <th style="width:36px">#</th><th>Tanggal</th><th>Sumber</th><th>Pelanggan</th><th>Produk</th>
+        <th>Bayar</th><th>Total</th><th>Kurir / Resi</th><th>Status</th>
+      </tr></thead>
+      <tbody>${items.map((x, i) => rowHtml(x, start + i + 1)).join('')}</tbody>
+    </table>`;
+}
+
+function rowHtml(x, no) {
+  const [cls] = STATUS_INFO[x.grup] || ['bdg-gray'];
+  const sumber = x.sumber === 'repeat' ? `<span class="bdg bdg-purple">🔁 Repeat AI</span>` : `<span class="bdg bdg-gray">Order CS</span>`;
+  const bayarCls = x.bayar === 'COD' ? 'bdg-amber' : x.bayar === 'Transfer' ? 'bdg-blue' : 'bdg-gray';
+  return `<tr onclick="detail('${x.key}')">
+    <td class="text-dim">${no}</td>
+    <td style="white-space:nowrap">${fmtTgl(x.tgl)}</td>
+    <td>${sumber}</td>
+    <td><div class="cust-name">${escH(x.nama || '-')}</div><div class="sub">${fmtHp(x.hp)}</div></td>
+    <td>${escH(x.produk || '-')}</td>
+    <td><span class="bdg ${bayarCls}" title="${escH(x.bayarRaw || '')}">${escH(x.bayar)}</span></td>
+    <td class="fw-600" style="white-space:nowrap">${rp(x.total)}</td>
+    <td><div>${escH(x.kurir || '-')}</div>${x.resi ? `<div class="sub mono">${escH(x.resi)}</div>` : ''}</td>
+    <td><span class="bdg ${cls}">${escH(x.statusLabel)}</span></td>
+  </tr>`;
+}
+
+function changePage(d) { page += d; render(); }
+
+async function cariChat(x) {
+  if (x.conversation_id) return x.conversation_id;
+  const hp = normHP(x.hp);
+  if (!hp) return null;
+  const variants = [...new Set([hp, '0' + hp.slice(2)])].join(',');
+  const custs = await sbGet('customers', `user_id=eq.${user.id}&wa_number=in.(${variants})&select=id`).catch(() => []);
+  if (!custs.length) return null;
+  const convs = await sbGet('conversations',
+    `user_id=eq.${user.id}&customer_id=in.(${custs.map(c => c.id).join(',')})&order=last_msg_at.desc.nullslast&limit=1&select=id`).catch(() => []);
+  return convs[0]?.id || null;
+}
+
+async function detail(key) {
+  const x = all.find(o => o.key === key);
+  if (!x) return;
+  const o = x.raw, ro = x.repeatRaw || (x.sumber === 'repeat' && key.startsWith('r:') ? o : null);
+  document.getElementById('md-title').textContent = x.nama || 'Detail order';
+  document.getElementById('md-sub').textContent = `${x.sumber === 'repeat' ? 'Repeat order AI' : 'Order CS (impor)'} · ${fmtTgl(x.tgl)}`;
+
+  const keuangan = x.harga != null && key.startsWith('o:') ? `
+    <div class="dsec">Rincian bayar</div>
+    <div class="money"><span>Harga produk</span><span>${rp(o.harga_produk)}</span></div>
+    <div class="money"><span>Ongkir</span><span>${rp(o.ongkir)}${o.potongan_ongkir ? ` (potongan ${rp(o.potongan_ongkir)})` : ''}</span></div>
+    ${o.admin ? `<div class="money"><span>Biaya admin</span><span>${rp(o.admin)}${o.potongan_admin ? ` (potongan ${rp(o.potongan_admin)})` : ''}</span></div>` : ''}
+    ${o.jumlah_cod ? `<div class="money total"><span>Jumlah COD</span><span>${rp(o.jumlah_cod)}</span></div>` : `<div class="money total"><span>Total</span><span>${rp(x.total)}</span></div>`}`
+    : `<div class="dsec">Rincian bayar</div><div class="money total"><span>Total pembayaran</span><span>${rp(x.total)}</span></div>`;
+
+  const qc = ro && ro.bayar === 'transfer'
+    ? `<div class="dsec">Pembayaran transfer</div>
+       <div class="dgrid">
+         <div><div class="k">Status QC</div><div class="v">${escH(QC_LABEL[ro.qc_status] || 'belum ada QC')}</div></div>
+         <div><div class="k">Bukti masuk</div><div class="v">${fmtDT(ro.bukti_at)}</div></div>
+         ${ro.qc_catatan ? `<div style="grid-column:1/-1"><div class="k">Catatan QC</div><div class="v">${escH(ro.qc_catatan)}</div></div>` : ''}
+       </div>` : '';
+
+  document.getElementById('md-body').innerHTML = `
+    <div class="dgrid">
+      <div><div class="k">Nomor HP</div><div class="v">${fmtHp(x.hp)}</div></div>
+      <div><div class="k">Produk</div><div class="v">${escH(x.produk || '-')}</div></div>
+      <div><div class="k">Pembayaran</div><div class="v">${escH(x.bayarRaw || '-')}</div></div>
+      <div><div class="k">Status</div><div class="v">${escH(x.statusLabel)}</div></div>
+      <div><div class="k">Kurir</div><div class="v">${escH(x.kurir || '-')}</div></div>
+      <div><div class="k">Resi</div><div class="v mono">${escH(x.resi || '-')}</div></div>
+      ${x.cs ? `<div><div class="k">CS</div><div class="v">${escH(x.cs)}</div></div>` : ''}
+      ${x.adv ? `<div><div class="k">Advertiser</div><div class="v">${escH(x.adv)}</div></div>` : ''}
+      ${x.promo ? `<div><div class="k">Promo</div><div class="v">${escH(x.promo)}</div></div>` : ''}
+      ${o.tgl_delivered ? `<div><div class="k">Sampai</div><div class="v">${fmtDT(o.tgl_delivered)}</div></div>` : ''}
+      <div style="grid-column:1/-1"><div class="k">Alamat</div><div class="v" style="font-weight:500">${escH(x.alamat || '-')}</div></div>
+      ${x.keluhan ? `<div style="grid-column:1/-1"><div class="k">Keluhan</div><div class="v" style="font-weight:500">${escH(x.keluhan)}</div></div>` : ''}
+    </div>
+    ${keuangan}${qc}`;
+
+  const footer = document.getElementById('md-footer');
+  footer.innerHTML = `<span class="text-dim text-sm" id="md-chat">Mencari chat…</span>
+    ${ro && ro.bayar === 'transfer' ? `<a class="btn btn-ghost btn-sm" href="qc-transfer.html">Buka QC Transfer</a>` : ''}
+    ${ro && ro.status === 'pending' ? `<a class="btn btn-ghost btn-sm" href="pelanggan.html">Input resi di Pelanggan</a>` : ''}`;
+  document.getElementById('m-detail').classList.add('open');
+
+  const convId = await cariChat(x);
+  const el = document.getElementById('md-chat');
+  if (el) el.outerHTML = convId
+    ? `<a class="btn btn-primary btn-sm" href="dashboard.html?conv=${convId}">Buka chat</a>`
+    : `<span class="text-dim text-sm">Belum ada chat dengan nomor ini</span>`;
+}
+
+function exportCSV() {
+  const list = filtered();
+  if (!list.length) { toast('Tidak ada order untuk diexport', 'error'); return; }
+  const head = ['tanggal','sumber','nama','nomer_hp','produk','qty','pembayaran','harga_produk','ongkir','total','ekspedisi','nomer_resi','status','alamat','cs','adv'];
+  const cell = v => {
+    const s = String(v ?? '');
+    return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [head.join(',')].concat(list.map(x => [
+    x.tgl, x.sumber === 'repeat' ? 'Repeat AI' : 'Order CS', x.nama, normHP(x.hp), x.produk, x.qty,
+    x.bayarRaw, x.harga ?? '', x.ongkir ?? '', x.total ?? '', x.kurir, x.resi, x.statusLabel, x.alamat, x.cs, x.adv,
+  ].map(cell).join(',')));
+  const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `all-order-${ymdWIB(Date.now())}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+window.addEventListener('productSwitch', () => { page = 1; load(); });
+window.addEventListener('load', init);
+</script>
+</body>
+</html>

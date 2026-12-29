@@ -348,12 +348,16 @@ function renderSidebar(activePage) {
     products:   `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='m7.5 4.27 9 5.15'/><path d='M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z'/><path d='m3.3 7 8.7 5 8.7-5'/><path d='M12 22V12'/></svg>`,
     settings:   `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'/><circle cx='12' cy='12' r='3'/></svg>`,
     pelanggan:  `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><polyline points='16 11 18 13 22 9'/></svg>`,
+    'all-orders': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='8' y='2' width='8' height='4' rx='1'/><path d='M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2'/><path d='M12 11h4'/><path d='M12 16h4'/><path d='M8 11h.01'/><path d='M8 16h.01'/></svg>`,
+    'qc-transfer': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z'/><path d='m9 12 2 2 4-4'/></svg>`,
     'followup-pelanggan': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/><path d='M10.3 21a1.94 1.94 0 0 0 3.4 0'/><path d='m15 3 2 2-2 2'/></svg>`,
   };
   const nav = [
     ['analytics',  'analytics.html',  'Ringkasan'],
     ['dashboard',  'dashboard.html',  'Percakapan'],
     ['customers',  'customers.html',  'Customer'],
+    ['all-orders', 'all-orders.html', 'All Order'],
+    ['qc-transfer','qc-transfer.html','QC Transfer'],
     ['followup',   'followup.html',   'Follow-up'],
     ['pelanggan',  'pelanggan.html',  'Pelanggan'],
     ['followup-pelanggan', 'followup-pelanggan.html', 'FU Pelanggan'],
@@ -378,6 +382,8 @@ function renderSidebar(activePage) {
       ? `<span class="sbadge" id="unread-badge" style="display:none">0</span>`
       : key === 'pipeline'
       ? `<span class="sbadge" id="pipeline-badge" style="display:none;background:#f59e0b">0</span>`
+      : key === 'qc-transfer'
+      ? `<span class="sbadge" id="qc-badge" style="display:none;background:#ef4444">0</span>`
       : '';
     return `<a class="sb-item${active}" href="${href}"><span class="si">${SVG[key]}</span> ${label}${badgeHtml}</a>`;
   }).join('\n    ');
@@ -448,5 +454,13 @@ async function loadSidebarBadges() {
 
     if (unreadBadge) { unreadBadge.textContent = unread; unreadBadge.style.display = unread ? '' : 'none'; }
     if (pipelineBadge) { pipelineBadge.textContent = fuCount; pipelineBadge.style.display = fuCount ? '' : 'none'; }
+
+    // QC Transfer: bukti TF yang perlu dicek (kolom qc_status baru ada setelah SQL QC dijalankan)
+    const qcBadge = document.getElementById('qc-badge');
+    if (qcBadge) {
+      const qc = await sbGet('repeat_orders', `user_id=eq.${userId}&qc_status=eq.perlu_cek&select=id`).catch(() => []);
+      qcBadge.textContent = qc.length;
+      qcBadge.style.display = qc.length ? '' : 'none';
+    }
   } catch(e) {}
 }

@@ -442,6 +442,12 @@ async function saveResi(id) {
   // Ekspedisi sudah ada dari data closing (disimpan otomatis dari order terakhir)
   const ekspedisi = order.ekspedisi || '';
 
+  // Transfer yang pembayarannya belum di-ACC di QC Transfer → minta konfirmasi dulu
+  if (order.bayar === 'transfer' && order.qc_status && order.qc_status !== 'acc') {
+    const ket = { menunggu_bukti: 'belum kirim bukti transfer', perlu_cek: 'bukti transfernya belum dicek', ditolak: 'bukti transfernya ditolak' }[order.qc_status] || 'pembayarannya belum di-ACC';
+    if (!confirm(`Pembayaran ${order.customer_nama || 'pelanggan ini'} ${ket} di QC Transfer. Tetap kirim dan simpan resi?`)) return;
+  }
+
   // Prevent double-submit
   if (savingIds.has(id)) return;
   savingIds.add(id);
