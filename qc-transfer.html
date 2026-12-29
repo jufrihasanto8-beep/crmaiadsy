@@ -52,7 +52,7 @@ tbody tr:hover { background:rgba(59,130,246,.03); }
     <div class="page-header">
       <div>
         <div class="page-title">🧾 QC Transfer</div>
-        <div class="page-sub">Bukti transfer repeat order dari WA · cek lalu ACC atau tolak</div>
+        <div class="page-sub">Repeat order transfer baru dihitung closing setelah di-ACC · cek bukti lalu ACC atau tolak</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <input type="text" class="search-input" id="search-inp" placeholder="🔍 Cari nama / nomor / produk..." oninput="page=1;render()">
@@ -351,6 +351,7 @@ function bukaAksi(id, jenis) {
   document.getElementById('ma-title').textContent = acc ? 'ACC pembayaran' : 'Tolak bukti transfer';
   document.getElementById('ma-info').innerHTML =
     `${escH(r.customer_nama || '-')} · ${escH(r.product_nama || '-')} × ${r.qty || 1} · total <b>${rp(r.total_harga)}</b>` +
+    (acc ? `<div style="margin-top:6px">ACC = order ini dihitung closing, recap closing langsung dikirim ke grup WA.</div>` : `<div style="margin-top:6px">Ditolak = belum closing. Pelanggan bisa kirim bukti baru.</div>`) +
     (!r.bukti_at && acc ? `<div style="margin-top:6px;color:#f59e0b">Belum ada foto bukti dari pelanggan. ACC hanya kalau dana sudah kamu cek masuk.</div>` : '');
   document.getElementById('ma-alasan-label').textContent = acc ? 'Catatan (opsional)' : 'Alasan ditolak (opsional, ikut dikirim ke pelanggan)';
   document.getElementById('ma-alasan').placeholder = acc ? 'Contoh: sudah cek mutasi BCA' : 'Contoh: nominal kurang Rp 10.000';
@@ -392,8 +393,9 @@ async function submitAksi() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || 'Gagal menyimpan');
     closeModal('m-aksi');
-    const waMsg = d.wa?.error ? ` (WA gagal terkirim: ${d.wa.error})` : d.wa?.dikirim ? ', pelanggan sudah dikabari' : '';
-    toast((aksi.jenis === 'acc' ? '✅ Pembayaran di-ACC' : 'Bukti ditolak') + waMsg, d.wa?.error ? 'error' : 'ok', 4000);
+    const waMsg = d.wa?.error ? ` · WA ke pelanggan gagal: ${d.wa.error}` : d.wa?.dikirim ? ' · pelanggan dikabari' : '';
+    const recapMsg = d.recap?.error ? ` · recap grup gagal: ${d.recap.error}` : d.recap?.dikirim ? ' · recap closing terkirim ke grup' : '';
+    toast((aksi.jenis === 'acc' ? '✅ Pembayaran di-ACC' : 'Bukti ditolak') + recapMsg + waMsg, (d.wa?.error || d.recap?.error) ? 'error' : 'ok', 5000);
     aksi = null;
     await load();
     if (typeof loadSidebarBadges === 'function') loadSidebarBadges();
