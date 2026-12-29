@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<link rel="icon" type="image/png" href="img/logo-adsy.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QC Transfer — AI CRM Adsy</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+.bdg { display:inline-flex; align-items:center; gap:4px; padding:3px 10px; border-radius:20px; font-size:11px; font-weight:600; white-space:nowrap; }
+.bdg-gray  { background:rgba(100,116,139,.1); color:#94a3b8; border:1px solid rgba(100,116,139,.2); }
+.bdg-blue  { background:rgba(59,130,246,.1);  color:#60a5fa; border:1px solid rgba(59,130,246,.2); }
+.bdg-green { background:rgba(16,185,129,.1);  color:#34d399; border:1px solid rgba(16,185,129,.2); }
+.bdg-amber { background:rgba(245,158,11,.1);  color:#fbbf24; border:1px solid rgba(245,158,11,.2); }
+.bdg-red   { background:rgba(239,68,68,.1);   color:#f87171; border:1px solid rgba(239,68,68,.2); }
+body.light .bdg-gray  { color:#64748b; } body.light .bdg-blue { color:#2563eb; }
+body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; } body.light .bdg-red { color:#dc2626; }
+
+.cust-name { font-weight:600; color:var(--text); font-size:13px; }
+.cust-hp   { font-size:11px; color:var(--text-2); margin-top:1px; }
+.sub       { font-size:11px; color:var(--text-2); margin-top:2px; }
+.thumb-btn { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:8px; border:1px solid var(--border); background:none; color:var(--text); font-size:12px; cursor:pointer; }
+.thumb-btn:hover { border-color:rgba(59,130,246,.4); color:#60a5fa; }
+.aksi { display:flex; gap:6px; align-items:center; }
+.btn-acc   { background:rgba(34,197,94,.14); color:#22c55e; border:1px solid rgba(34,197,94,.3); }
+.btn-tolak { background:rgba(239,68,68,.1);  color:#ef4444; border:1px solid rgba(239,68,68,.25); }
+.btn-acc:hover { background:rgba(34,197,94,.24); } .btn-tolak:hover { background:rgba(239,68,68,.18); }
+
+table { width:100%; border-collapse:collapse; }
+table th, table td { padding:12px 14px; text-align:left; vertical-align:middle; }
+table th { font-size:11px; text-transform:uppercase; color:var(--text-2); font-weight:600; letter-spacing:.3px; border-bottom:1px solid var(--border); white-space:nowrap; }
+table td { font-size:13px; border-bottom:1px solid var(--border); }
+tbody tr:hover { background:rgba(59,130,246,.03); }
+
+.bukti-wrap { text-align:center; }
+.bukti-wrap img { max-width:100%; max-height:62vh; border-radius:10px; border:1px solid var(--border); }
+.bukti-meta { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; text-align:left; }
+.bukti-meta .k { font-size:11px; color:var(--text-2); } .bukti-meta .v { font-size:13px; font-weight:600; color:var(--text); }
+.riwayat { margin-top:12px; font-size:12px; color:var(--text-2); text-align:left; }
+.riwayat a { color:#60a5fa; cursor:pointer; text-decoration:underline; }
+.chk { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); margin-top:12px; cursor:pointer; }
+.note-box { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:12px; color:var(--text-2); margin-top:10px; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<script src="js/auth-fetch.js"></script>
+<script>if(localStorage.getItem('cs_theme')!=='dark')document.body.classList.add('light');</script>
+<div class="app-layout">
+  <div id="sidebar"></div>
+
+  <div class="main-content">
+    <div class="page-header">
+      <div>
+        <div class="page-title">🧾 QC Transfer</div>
+        <div class="page-sub">Bukti transfer repeat order dari WA · cek lalu ACC atau tolak</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="text" class="search-input" id="search-inp" placeholder="🔍 Cari nama / nomor / produk..." oninput="page=1;render()">
+        <button class="btn btn-ghost btn-sm" onclick="load()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="page-body">
+      <div class="stats-row">
+        <div class="stat-card"><div class="stat-label">Perlu Dicek</div><div class="stat-val" id="st-cek" style="color:#ef4444">-</div></div>
+        <div class="stat-card"><div class="stat-label">Menunggu Bukti</div><div class="stat-val" id="st-tunggu" style="color:#f59e0b">-</div></div>
+        <div class="stat-card"><div class="stat-label">Sudah ACC</div><div class="stat-val" id="st-acc" style="color:#22c55e">-</div></div>
+        <div class="stat-card"><div class="stat-label">Ditolak</div><div class="stat-val" id="st-tolak" style="color:#94a3b8">-</div></div>
+      </div>
+
+      <div class="tabs" id="tabs">
+        <button class="tab-btn active" data-tab="perlu_cek" onclick="setTab(this)">Perlu Dicek</button>
+        <button class="tab-btn" data-tab="menunggu_bukti" onclick="setTab(this)">Menunggu Bukti</button>
+        <button class="tab-btn" data-tab="acc" onclick="setTab(this)">ACC</button>
+        <button class="tab-btn" data-tab="ditolak" onclick="setTab(this)">Ditolak</button>
+        <button class="tab-btn" data-tab="semua" onclick="setTab(this)">Semua Transfer</button>
+      </div>
+
+      <div class="table-wrap" id="table-wrap">
+        <div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat data...</div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px">
+        <div class="text-dim text-sm" id="page-info">-</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm" id="btn-prev" onclick="changePage(-1)">← Prev</button>
+          <button class="btn btn-ghost btn-sm" id="btn-next" onclick="changePage(1)">Next →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: lihat bukti -->
+<div class="modal-overlay" id="m-bukti" onclick="if(event.target===this)closeModal('m-bukti')">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <div class="modal-title" id="mb-title">Bukti Transfer</div>
+      <button class="modal-close" onclick="closeModal('m-bukti')">&times;</button>
+    </div>
+    <div class="modal-body" id="mb-body"></div>
+    <div class="modal-footer" id="mb-footer"></div>
+  </div>
+</div>
+
+<!-- MODAL: ACC / Tolak -->
+<div class="modal-overlay" id="m-aksi" onclick="if(event.target===this)closeModal('m-aksi')">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title" id="ma-title">ACC pembayaran</div>
+      <button class="modal-close" onclick="closeModal('m-aksi')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="ma-info" class="text-sm text-dim"></div>
+      <div id="ma-alasan-wrap" style="margin-top:12px">
+        <label class="form-label" id="ma-alasan-label">Alasan (opsional)</label>
+        <input class="form-input" id="ma-alasan" maxlength="300" placeholder="Contoh: nominal kurang Rp 10.000">
+      </div>
+      <label class="chk"><input type="checkbox" id="ma-wa" checked> Kabari customer lewat WA</label>
+      <div class="note-box" id="ma-preview"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost btn-sm" onclick="closeModal('m-aksi')">Batal</button>
+      <button class="btn btn-primary btn-sm" id="ma-submit" onclick="submitAksi()">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+function escH(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function rp(n) { return (n || n === 0) && n !== null ? 'Rp ' + Math.round(Number(n)).toLocaleString('id-ID') : '-'; }
+function fmtHp(raw) {
+  let n = String(raw||'').split('@')[0].replace(/\D/g,'');
+  if (!n) return '-';
+  if (n.startsWith('62')) n = '0' + n.slice(2);
+  return n.replace(/^(\d{4})(\d{4})(\d+)$/, '$1-$2-$3');
+}
+function fmtDT(iso) {
+  if (!iso) return '-';
+  return new Date(iso).toLocaleString('id-ID', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+}
+</script>
+<script src="js/app.js"></script>
+<script src="js/prod-switcher.js"></script>
+<script>
+const STATUS = {
+  menunggu_bukti: ['bdg-amber', '⏳ Menunggu bukti'],
+  perlu_cek:      ['bdg-red',   '🔍 Perlu dicek'],
+  acc:            ['bdg-green', '✅ ACC'],
+  ditolak:        ['bdg-gray',  '✖ Ditolak'],
+};
+const PAGE_SIZE = 20;
+let user = null, rows = [], tab = 'perlu_cek', page = 1, aksi = null, qcBelumAktif = false;
+
+async function init() {
+  await initConfig();
+  user = requireAuth();
+  if (!user) return;
+  renderSidebar('qc-transfer');
+  checkBotStatus();
+  await load();
+}
+
+async function load() {
+  document.getElementById('table-wrap').innerHTML = '<div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat data...</div>';
+  sbCacheClear('repeat_orders');
+  const prodId = window.__activeProductFilter;
+  const prodQ  = prodId ? `&product_id=eq.${prodId}` : '';
+  try {
+    rows = await sbGet('repeat_orders',
+      `user_id=eq.${user.id}&bayar=eq.transfer${prodQ}&order=created_at.desc` +
+      `&select=id,customer_id,conversation_id,product_id,product_nama,customer_nama,customer_phone,qty,total_harga,status,created_at,nomer_resi,qc_status,bukti_path,bukti_info,bukti_at,qc_at,qc_catatan`);
+    qcBelumAktif = false;
+  } catch (e) {
+    // Kolom QC belum ada (SQL belum dijalankan) → tampilkan order transfer tanpa status QC
+    if (/qc_status|bukti_/.test(e.message)) {
+      qcBelumAktif = true;
+      rows = await sbGet('repeat_orders', `user_id=eq.${user.id}&bayar=eq.transfer${prodQ}&order=created_at.desc&select=*`).catch(() => []);
+    } else {
+      document.getElementById('table-wrap').innerHTML = `<div class="empty-state"><div class="text-red">Gagal memuat: ${escH(e.message)}</div></div>`;
+      return;
+    }
+  }
+  const n = s => rows.filter(r => r.qc_status === s).length;
+  document.getElementById('st-cek').textContent    = n('perlu_cek');
+  document.getElementById('st-tunggu').textContent = n('menunggu_bukti');
+  document.getElementById('st-acc').textContent    = n('acc');
+  document.getElementById('st-tolak').textContent  = n('ditolak');
+  render();
+}
+
+function setTab(btn) {
+  document.querySelectorAll('#tabs .tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  tab = btn.dataset.tab; page = 1; render();
+}
+
+function filtered() {
+  const q = document.getElementById('search-inp').value.toLowerCase().trim();
+  return rows.filter(r => {
+    if (tab !== 'semua' && r.qc_status !== tab) return false;
+    if (!q) return true;
+    return `${r.customer_nama} ${r.customer_phone} ${r.product_nama}`.toLowerCase().includes(q);
+  });
+}
+
+function render() {
+  const list = filtered();
+  const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  if (page > totalPages) page = 1;
+  const start = (page - 1) * PAGE_SIZE;
+  const items = list.slice(start, start + PAGE_SIZE);
+  document.getElementById('page-info').textContent = `Halaman ${page} / ${totalPages} · ${list.length} order`;
+  document.getElementById('btn-prev').disabled = page <= 1;
+  document.getElementById('btn-next').disabled = page >= totalPages;
+
+  const warn = qcBelumAktif
+    ? `<div class="note-box" style="margin:0 0 12px;color:#f59e0b">Fitur QC belum aktif di database (SQL QC Transfer belum dijalankan). Order transfer tetap tampil, tapi bukti belum tercatat.</div>` : '';
+
+  if (!items.length) {
+    const kosong = {
+      perlu_cek: 'Tidak ada bukti transfer yang perlu dicek',
+      menunggu_bukti: 'Tidak ada order yang menunggu bukti',
+      acc: 'Belum ada pembayaran yang di-ACC',
+      ditolak: 'Tidak ada bukti yang ditolak',
+      semua: 'Belum ada repeat order bayar transfer',
+    }[tab];
+    document.getElementById('table-wrap').innerHTML = warn + `<div class="empty-state"><div class="empty-icon">🧾</div><div class="empty-title">${kosong}</div><div class="empty-sub">Bukti TF muncul di sini saat pelanggan repeat order kirim foto bukti transfer lewat WA</div></div>`;
+    return;
+  }
+
+  document.getElementById('table-wrap').innerHTML = warn + `
+    <table>
+      <thead><tr>
+        <th>Pelanggan</th><th>Order</th><th>Total</th><th>Bukti</th><th>Status</th><th>Aksi</th>
+      </tr></thead>
+      <tbody>${items.map(rowHtml).join('')}</tbody>
+    </table>`;
+}
+
+function nominalBadge(r) {
+  const inf = r.bukti_info || {};
+  if (!r.bukti_at) return '';
+  if (inf.nominal_cocok === true)  return `<span class="bdg bdg-green" title="Nominal di bukti sama dengan total order">Nominal cocok</span>`;
+  if (inf.nominal_cocok === false) return `<span class="bdg bdg-red" title="Nominal di bukti beda dengan total order">Nominal beda</span>`;
+  return `<span class="bdg bdg-gray">Nominal belum terbaca</span>`;
+}
+
+function rowHtml(r) {
+  const inf = r.bukti_info || {};
+  const [cls, label] = STATUS[r.qc_status] || ['bdg-gray', r.status === 'dikirim' ? '📦 Sudah dikirim' : '— Belum ada QC'];
+  const bukti = r.bukti_at
+    ? `<button class="thumb-btn" onclick="lihatBukti('${r.id}')">🖼️ Lihat bukti</button>
+       <div class="sub">${inf.nominal ? rp(inf.nominal) : 'nominal ?'}${inf.bank ? ' · ' + escH(inf.bank) : ''} · ${fmtDT(r.bukti_at)}</div>
+       <div style="margin-top:4px">${nominalBadge(r)}</div>`
+    : `<span class="text-dim text-sm">Belum ada</span>`;
+  const bisaAksi = r.qc_status === 'perlu_cek' || r.qc_status === 'menunggu_bukti' || r.qc_status === 'ditolak';
+  const chat = r.conversation_id ? `<a class="btn btn-ghost btn-xs" href="dashboard.html?conv=${r.conversation_id}">Chat</a>` : '';
+  const aksiBtns = bisaAksi && !qcBelumAktif
+    ? `<button class="btn btn-xs btn-acc" onclick="bukaAksi('${r.id}','acc')">ACC</button>
+       ${r.qc_status !== 'ditolak' ? `<button class="btn btn-xs btn-tolak" onclick="bukaAksi('${r.id}','tolak')">Tolak</button>` : ''}`
+    : '';
+  const catatan = r.qc_catatan ? `<div class="sub">${escH(r.qc_catatan)}</div>` : '';
+  const qcAt = r.qc_at ? `<div class="sub">${fmtDT(r.qc_at)}</div>` : '';
+  return `<tr>
+    <td><div class="cust-name">${escH(r.customer_nama || '-')}</div><div class="cust-hp">${fmtHp(r.customer_phone)}</div></td>
+    <td><div>${escH(r.product_nama || '-')} × ${r.qty || 1}</div><div class="sub">${fmtDT(r.created_at)}${r.nomer_resi ? ' · resi ' + escH(r.nomer_resi) : ''}</div></td>
+    <td class="fw-600">${rp(r.total_harga)}</td>
+    <td>${bukti}</td>
+    <td><span class="bdg ${cls}">${label}</span>${qcAt}${catatan}</td>
+    <td><div class="aksi">${aksiBtns}${chat}</div></td>
+  </tr>`;
+}
+
+function changePage(d) { page += d; render(); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+async function linkBukti(id, path) {
+  const q = new URLSearchParams({ action: 'bukti', id });
+  if (path) q.set('path', path);
+  const r = await fetch('/api/qc-transfer?' + q.toString());
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Gagal membuka foto');
+  return d.url;
+}
+
+async function lihatBukti(id, path) {
+  const r = rows.find(x => x.id === id);
+  if (!r) return;
+  const inf = r.bukti_info || {};
+  document.getElementById('mb-title').textContent = `Bukti Transfer · ${r.customer_nama || ''}`;
+  document.getElementById('mb-body').innerHTML = '<div class="bukti-wrap"><div class="spinner"></div></div>';
+  document.getElementById('mb-footer').innerHTML = '';
+  openModal('m-bukti');
+
+  let imgHtml;
+  if (!path && !r.bukti_path) {
+    imgHtml = `<div class="note-box">Foto bukti gagal tersimpan. Lihat fotonya langsung di chat pelanggan.</div>`;
+  } else {
+    imgHtml = `<a id="mb-img-link" target="_blank" rel="noopener" title="Buka ukuran penuh"><img id="mb-img" alt="Bukti transfer"></a>`;
+  }
+  const riwayat = (inf.riwayat || []).filter(x => x.path);
+  document.getElementById('mb-body').innerHTML = `
+    <div class="bukti-wrap">${imgHtml}</div>
+    <div class="bukti-meta">
+      <div><div class="k">Total order</div><div class="v">${rp(r.total_harga)}</div></div>
+      <div><div class="k">Nominal di bukti (dibaca AI)</div><div class="v">${inf.nominal ? rp(inf.nominal) : 'tidak terbaca'} ${nominalBadge(r)}</div></div>
+      <div><div class="k">Bank / e-wallet</div><div class="v">${escH(inf.bank || '-')}</div></div>
+      <div><div class="k">Tanggal di bukti</div><div class="v">${escH(inf.tanggal_tf || '-')}</div></div>
+      <div><div class="k">Nama pengirim</div><div class="v">${escH(inf.nama_pengirim || '-')}</div></div>
+      <div><div class="k">Bukti masuk</div><div class="v">${fmtDT(r.bukti_at)}</div></div>
+    </div>
+    ${riwayat.length ? `<div class="riwayat">Bukti sebelumnya: ${riwayat.map((x, i) =>
+      `<a onclick="gantiFoto('${r.id}','${escH(x.path)}')">#${i + 1} ${x.nominal ? rp(x.nominal) : ''} ${fmtDT(x.at)}</a>`).join(' · ')}</div>` : ''}
+    <div class="sub" style="margin-top:10px">Nominal dibaca AI dari foto, cek lagi dengan mutasi rekening sebelum ACC.</div>`;
+
+  const bisaAksi = ['perlu_cek', 'menunggu_bukti', 'ditolak'].includes(r.qc_status) && !qcBelumAktif;
+  document.getElementById('mb-footer').innerHTML = `
+    ${r.conversation_id ? `<a class="btn btn-ghost btn-sm" href="dashboard.html?conv=${r.conversation_id}">Buka chat</a>` : ''}
+    ${bisaAksi && r.qc_status !== 'ditolak' ? `<button class="btn btn-sm btn-tolak" onclick="closeModal('m-bukti');bukaAksi('${r.id}','tolak')">Tolak</button>` : ''}
+    ${bisaAksi ? `<button class="btn btn-sm btn-acc" onclick="closeModal('m-bukti');bukaAksi('${r.id}','acc')">ACC</button>` : ''}`;
+
+  if (path || r.bukti_path) gantiFoto(r.id, path || null);
+}
+
+async function gantiFoto(id, path) {
+  const img = document.getElementById('mb-img');
+  if (!img) return;
+  try {
+    const url = await linkBukti(id, path);
+    img.src = url;
+    img.parentElement.href = url;
+  } catch (e) {
+    img.parentElement.outerHTML = `<div class="note-box">${escH(e.message)}. Lihat fotonya langsung di chat pelanggan.</div>`;
+  }
+}
+
+function pesanWA(r, jenis, alasan) {
+  if (jenis === 'acc') return `Pembayaran kakak sudah kami terima ✅ Terima kasih kak, pesanan${r.product_nama ? ' ' + r.product_nama : ''}${r.qty ? ' ' + r.qty + ' pcs' : ''} segera kami proses ya 🙏`;
+  return `Mohon maaf kak, bukti transfernya belum bisa kami konfirmasi${alasan ? ` (${alasan})` : ''} 🙏 Boleh dicek lagi dan kirim ulang foto bukti transfernya di sini ya kak.`;
+}
+
+function bukaAksi(id, jenis) {
+  const r = rows.find(x => x.id === id);
+  if (!r) return;
+  aksi = { id, jenis };
+  const acc = jenis === 'acc';
+  document.getElementById('ma-title').textContent = acc ? 'ACC pembayaran' : 'Tolak bukti transfer';
+  document.getElementById('ma-info').innerHTML =
+    `${escH(r.customer_nama || '-')} · ${escH(r.product_nama || '-')} × ${r.qty || 1} · total <b>${rp(r.total_harga)}</b>` +
+    (!r.bukti_at && acc ? `<div style="margin-top:6px;color:#f59e0b">Belum ada foto bukti dari pelanggan. ACC hanya kalau dana sudah kamu cek masuk.</div>` : '');
+  document.getElementById('ma-alasan-label').textContent = acc ? 'Catatan (opsional)' : 'Alasan ditolak (opsional, ikut dikirim ke pelanggan)';
+  document.getElementById('ma-alasan').placeholder = acc ? 'Contoh: sudah cek mutasi BCA' : 'Contoh: nominal kurang Rp 10.000';
+  document.getElementById('ma-alasan').value = '';
+  document.getElementById('ma-wa').checked = true;
+  const submit = document.getElementById('ma-submit');
+  submit.textContent = acc ? 'ACC' : 'Tolak';
+  submit.className = 'btn btn-sm ' + (acc ? 'btn-acc' : 'btn-tolak');
+  submit.disabled = false;
+  updatePreview();
+  openModal('m-aksi');
+}
+
+function updatePreview() {
+  if (!aksi) return;
+  const r = rows.find(x => x.id === aksi.id);
+  const on = document.getElementById('ma-wa').checked;
+  const alasan = aksi.jenis === 'tolak' ? document.getElementById('ma-alasan').value.trim() : '';
+  document.getElementById('ma-preview').style.display = on ? '' : 'none';
+  document.getElementById('ma-preview').textContent = 'Pesan ke pelanggan:\n' + pesanWA(r, aksi.jenis, alasan);
+}
+document.addEventListener('input', e => { if (e.target.id === 'ma-alasan' || e.target.id === 'ma-wa') updatePreview(); });
+document.addEventListener('change', e => { if (e.target.id === 'ma-wa') updatePreview(); });
+
+async function submitAksi() {
+  if (!aksi) return;
+  const btn = document.getElementById('ma-submit');
+  btn.disabled = true;
+  try {
+    const r = await fetch(`/api/qc-transfer?action=${aksi.jenis}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: aksi.id,
+        alasan: document.getElementById('ma-alasan').value.trim(),
+        kirim_wa: document.getElementById('ma-wa').checked,
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Gagal menyimpan');
+    closeModal('m-aksi');
+    const waMsg = d.wa?.error ? ` (WA gagal terkirim: ${d.wa.error})` : d.wa?.dikirim ? ', pelanggan sudah dikabari' : '';
+    toast((aksi.jenis === 'acc' ? '✅ Pembayaran di-ACC' : 'Bukti ditolak') + waMsg, d.wa?.error ? 'error' : 'ok', 4000);
+    aksi = null;
+    await load();
+    if (typeof loadSidebarBadges === 'function') loadSidebarBadges();
+  } catch (e) {
+    toast(e.message, 'error');
+    btn.disabled = false;
+  }
+}
+
+window.addEventListener('productSwitch', () => { page = 1; load(); });
+window.addEventListener('load', init);
+</script>
+</body>
+</html>
