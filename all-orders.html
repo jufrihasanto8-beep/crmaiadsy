@@ -58,7 +58,7 @@ tbody tr { cursor:pointer; } tbody tr:hover { background:rgba(59,130,246,.04); }
 
     <div class="page-body">
       <div class="stats-row">
-        <div class="stat-card"><div class="stat-label">Order</div><div class="stat-val" id="st-n">-</div></div>
+        <div class="stat-card"><div class="stat-label">Order closing</div><div class="stat-val" id="st-n">-</div><div class="sub" id="st-n-sub"></div></div>
         <div class="stat-card"><div class="stat-label">Total nilai order</div><div class="stat-val" id="st-omzet" style="font-size:18px">-</div></div>
         <div class="stat-card"><div class="stat-label">Repeat order AI</div><div class="stat-val" id="st-ro" style="color:#a78bfa">-</div></div>
         <div class="stat-card"><div class="stat-label">Belum dikirim</div><div class="stat-val" id="st-belum" style="color:#f59e0b">-</div></div>
@@ -97,6 +97,8 @@ tbody tr { cursor:pointer; } tbody tr:hover { background:rgba(59,130,246,.04); }
           <option value="sampai">Sampai</option>
           <option value="retur">Retur</option>
           <option value="masalah">Bermasalah</option>
+          <option value="tunggu_acc">Tunggu ACC transfer (belum closing)</option>
+          <option value="ditolak">TF ditolak (bukan closing)</option>
         </select>
       </div>
 
@@ -171,6 +173,8 @@ const STATUS_INFO = {
   sampai:  ['bdg-green', 'Sampai'],
   retur:   ['bdg-red',   'Retur'],
   masalah: ['bdg-red',   'Bermasalah'],
+  tunggu_acc: ['bdg-amber', 'Tunggu ACC transfer'],
+  ditolak: ['bdg-gray',  'TF ditolak'],
 };
 const RESI_LABEL = { DIKIRIM: 'Dikirim', OTW: 'OTW', KOTA_TUJUAN: 'Di kota tujuan', SAMPAI: 'Sampai', RETUR: 'Retur', BERMASALAH: 'Bermasalah' };
 const QC_LABEL = { menunggu_bukti: 'menunggu bukti TF', perlu_cek: 'bukti TF perlu dicek', acc: 'TF di-ACC', ditolak: 'bukti TF ditolak' };
@@ -209,11 +213,14 @@ function dariOrder(o) {
     grup: grupStatusResi(o.status_resi, !!o.nomer_resi),
     statusLabel: RESI_LABEL[String(o.status_resi || '').toUpperCase()] || (o.nomer_resi ? 'Dikirim' : 'Belum ada resi'),
     alamat, cs: o.cs, adv: o.adv, keluhan: o.keluhan, promo: o.promo,
-    conversation_id: null,
+    conversation_id: null, closing: true,
   };
 }
 function dariRepeat(r) {
-  const grup = r.status === 'selesai' ? 'sampai' : r.status === 'dikirim' ? 'jalan' : 'belum';
+  // Transfer baru closing setelah bukti TF di-ACC di QC Transfer (sama dengan Botwa)
+  const tunggu = r.bayar === 'transfer' && r.qc_status && r.qc_status !== 'acc';
+  const grup = tunggu ? (r.qc_status === 'ditolak' ? 'ditolak' : 'tunggu_acc')
+    : r.status === 'selesai' ? 'sampai' : r.status === 'dikirim' ? 'jalan' : 'belum';
   return {
     key: 'r:' + r.id, sumber: 'repeat', raw: r,
     tgl: r.created_at ? ymdWIB(r.created_at) : null,
@@ -223,8 +230,10 @@ function dariRepeat(r) {
     harga: null, ongkir: null, fee: null, total: r.total_harga != null ? Number(r.total_harga) : null,
     kurir: r.ekspedisi, resi: r.nomer_resi,
     grup,
-    statusLabel: (r.status === 'selesai' ? 'Selesai' : r.status === 'dikirim' ? 'Dikirim' : 'Menunggu dikirim') + (r.qc_status ? ` · ${QC_LABEL[r.qc_status] || r.qc_status}` : ''),
-    alamat: alamatStr(r.alamat), conversation_id: r.conversation_id,
+    statusLabel: tunggu
+      ? (r.qc_status === 'ditolak' ? 'TF ditolak · belum closing' : `Tunggu ACC · ${QC_LABEL[r.qc_status] || r.qc_status}`)
+      : (r.status === 'selesai' ? 'Selesai' : r.status === 'dikirim' ? 'Dikirim' : 'Menunggu dikirim') + (r.qc_status ? ` · ${QC_LABEL[r.qc_status] || r.qc_status}` : ''),
+    alamat: alamatStr(r.alamat), conversation_id: r.conversation_id, closing: !tunggu,
   };
 }
 
@@ -326,9 +335,13 @@ function filtered() {
 function render() {
   viewList = filtered();
   const n = viewList.length;
-  document.getElementById('st-n').textContent      = n.toLocaleString('id-ID');
-  document.getElementById('st-omzet').textContent  = rp(viewList.reduce((s, x) => s + (x.total || 0), 0));
-  document.getElementById('st-ro').textContent     = viewList.filter(x => x.sumber === 'repeat').length;
+  // Angka closing tidak menghitung repeat order transfer yang belum di-ACC
+  const closingList = viewList.filter(x => x.closing);
+  document.getElementById('st-n').textContent      = closingList.length.toLocaleString('id-ID');
+  document.getElementById('st-omzet').textContent  = rp(closingList.reduce((s, x) => s + (x.total || 0), 0));
+  document.getElementById('st-ro').textContent     = closingList.filter(x => x.sumber === 'repeat').length;
+  const nTunggu = viewList.filter(x => !x.closing).length;
+  document.getElementById('st-n-sub').textContent  = nTunggu ? `+${nTunggu} transfer belum ACC` : '';
   document.getElementById('st-belum').textContent  = viewList.filter(x => x.grup === 'belum').length;
   document.getElementById('st-sampai').textContent = viewList.filter(x => x.grup === 'sampai').length;
   document.getElementById('st-retur').textContent  = viewList.filter(x => x.grup === 'retur' || x.grup === 'masalah').length;

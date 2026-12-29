@@ -111,6 +111,7 @@ table td { font-size:13px; border-bottom:1px solid var(--border); }
       <div class="stats-row" id="stats-row">
         <div class="stat-card"><div class="stat-label">Total Repeat Order</div><div class="stat-val" id="st-total">-</div></div>
         <div class="stat-card"><div class="stat-label">Pending</div><div class="stat-val" id="st-pending" style="color:#f59e0b">-</div></div>
+        <div class="stat-card" title="Repeat order transfer yang belum di-ACC di QC Transfer, belum dihitung closing"><div class="stat-label">Tunggu ACC TF</div><div class="stat-val" id="st-tunggu-acc" style="color:#ef4444">-</div></div>
         <div class="stat-card"><div class="stat-label">Dikirim</div><div class="stat-val" id="st-dikirim" style="color:#60a5fa">-</div></div>
         <div class="stat-card"><div class="stat-label">Selesai</div><div class="stat-val" id="st-selesai" style="color:#34d399">-</div></div>
       </div>
@@ -273,8 +274,11 @@ async function loadOrders() {
 
 // ── Stats ─────────────────────────────────────────────────────────────
 function updateStats() {
-  document.getElementById('st-total').textContent   = allOrders.length;
-  document.getElementById('st-pending').textContent = allOrders.filter(x => x.status === 'pending').length;
+  // Transfer yang belum di-ACC belum dihitung closing (sama dengan Botwa)
+  const tungguAcc = x => x.bayar === 'transfer' && x.qc_status && x.qc_status !== 'acc';
+  document.getElementById('st-total').textContent   = allOrders.filter(x => !tungguAcc(x)).length;
+  document.getElementById('st-pending').textContent = allOrders.filter(x => x.status === 'pending' && !tungguAcc(x)).length;
+  document.getElementById('st-tunggu-acc').textContent = allOrders.filter(tungguAcc).length;
   document.getElementById('st-dikirim').textContent = allOrders.filter(x => x.status === 'dikirim').length;
   document.getElementById('st-selesai').textContent = allOrders.filter(x => x.status === 'selesai').length;
 }
@@ -341,6 +345,11 @@ function buildRow(o, num) {
     statusHtml = `<span class="bdg bdg-green">✅ Selesai</span>`;
   } else if (o.status === 'dikirim') {
     statusHtml = `<span class="bdg bdg-blue">📦 Dikirim</span>`;
+  } else if (o.bayar === 'transfer' && o.qc_status && o.qc_status !== 'acc') {
+    // Transfer baru closing setelah bukti TF di-ACC di QC Transfer
+    statusHtml = o.qc_status === 'ditolak'
+      ? `<a href="qc-transfer.html" class="bdg bdg-gray" style="text-decoration:none" title="Bukti TF ditolak, belum closing">✖ TF ditolak</a>`
+      : `<a href="qc-transfer.html" class="bdg bdg-amber" style="text-decoration:none" title="Belum closing sampai bukti TF di-ACC">🧾 Tunggu ACC TF</a>`;
   } else {
     statusHtml = `<span class="bdg bdg-amber">⏳ Pending</span>`;
   }

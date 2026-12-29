@@ -32,14 +32,16 @@ async function sb(table, params = '', opts = {}) {
 // Cek apakah ada order yang dibuat setelah conversation dimulai untuk customer ini
 async function determineOutcome(conv, userId) {
   try {
-    // Cek repeat_order di state conversation
+    // Cek tabel repeat_orders. Transfer baru dihitung closing setelah bukti TF di-ACC
+    // (sama dengan Botwa); COD langsung closing saat konfirmasi.
     const state = conv.state || {};
-    if (state.repeat_order === true) return 'closed';
-
-    // Cek tabel repeat_orders
     const repeatOrders = await sb('repeat_orders',
-      `conversation_id=eq.${conv.id}&limit=1`);
-    if (repeatOrders.length) return 'closed';
+      `conversation_id=eq.${conv.id}&select=*&limit=20`).catch(() => []);
+    const roClosing = ro => ro.bayar !== 'transfer' || ro.qc_status === 'acc' || (ro.qc_status == null && ro.status !== 'pending');
+    if (repeatOrders.length) return repeatOrders.some(roClosing) ? 'closed' : 'unknown';
+
+    // Repeat order dicatat manual dari Percakapan (tanpa baris repeat_orders)
+    if (state.repeat_order === true) return 'closed';
 
     // Cek tabel orders: ada order setelah conversation dibuat?
     const custId = conv.customer_id;

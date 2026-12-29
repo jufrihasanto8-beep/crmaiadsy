@@ -10,6 +10,7 @@
 const { requireUser } = require('./_lib/auth');
 const { sendWA } = require('./_lib/send');
 const { BUCKET } = require('./_lib/bukti-tf');
+const { susunRecap } = require('./_lib/repeat-recap');
 
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -59,6 +60,25 @@ async function kirimKeCustomer(uid, order, text) {
   }
 }
 
+async function kirimRecapGrup(uid, order) {
+  const u = encodeURIComponent(uid);
+  const [prods, users, custs] = await Promise.all([
+    order.product_id ? sb(`products?id=eq.${order.product_id}&user_id=eq.${u}&select=*&limit=1`).catch(() => []) : [],
+    sb(`users?id=eq.${u}&select=group_jid&limit=1`).catch(() => []),
+    order.customer_id ? sb(`customers?id=eq.${order.customer_id}&user_id=eq.${u}&select=nama,alamat&limit=1`).catch(() => []) : [],
+  ]);
+  const product = prods?.[0] || null;
+  const groupJid = product?.group_jid || users?.[0]?.group_jid || process.env.WA_GROUP_JID;
+  if (!groupJid) return { dikirim: false, error: 'Grup WA belum diatur' };
+  const cust = custs?.[0] || {};
+  const text = await susunRecap({
+    userId: uid, ro: order, product,
+    customerNama: cust.nama || order.customer_nama, customerAlamat: cust.alamat || order.alamat,
+  });
+  await sendWA(product?.wa_session_id || uid, groupJid, text, true);
+  return { dikirim: true };
+}
+
 module.exports = async function handler(req, res) {
   const uid = requireUser(req, res);
   if (!uid) return;
@@ -102,6 +122,14 @@ module.exports = async function handler(req, res) {
         method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(patch),
       });
 
+      // Transfer baru dihitung closing setelah ACC (sama dengan Botwa) → recap ke grup WA sekarang.
+      // Hanya sekali: kalau order ini sebelumnya sudah ACC, tidak dikirim ulang.
+      let recap = { dikirim: false };
+      if (action === 'acc' && order.qc_status !== 'acc') {
+        try { recap = await kirimRecapGrup(uid, { ...order, ...patch }); }
+        catch (e) { recap = { dikirim: false, error: e.message }; }
+      }
+
       let wa = { dikirim: false };
       if (body.kirim_wa) {
         const text = action === 'acc'
@@ -110,7 +138,7 @@ module.exports = async function handler(req, res) {
         try { await kirimKeCustomer(uid, order, text); wa = { dikirim: true }; }
         catch (e) { wa = { dikirim: false, error: e.message }; }
       }
-      return res.status(200).json({ ok: true, qc_status: patch.qc_status, wa });
+      return res.status(200).json({ ok: true, qc_status: patch.qc_status, wa, recap });
     }
 
     return res.status(400).json({ error: 'Aksi tidak dikenal' });

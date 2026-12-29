@@ -16,6 +16,7 @@ const { parseKomplainMarkers, stripKomplainMarkers, stateUpdateFromMarkers } = r
 const { safeEqual } = require('./_lib/auth');
 const { phoneInFilter } = require('./_lib/phone');
 const { simpanBuktiTF, tandaiMenungguBukti } = require('./_lib/bukti-tf');
+const { buatRincian, susunRecap } = require('./_lib/repeat-recap');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -1532,11 +1533,29 @@ Lanjutkan percakapan dari konteks FU ini. JANGAN mulai topik baru dari nol. JANG
             role: 'ai',
           }).catch(() => {});
 
-          // Notif ke grup WA
-          if (userGroupJid) {
-            const tgl = new Date().toLocaleDateString('id-ID', { day:'numeric', month:'long', year:'numeric' });
-            const notif = `🔄 *REPEAT ORDER*\n\n👤 ${customer.nama || wa_number}\n📦 ${product?.nama || '-'} × ${qty}\n📍 ${alamatStr || '-'}\n💳 ${bayarLabel}\n💰 ${totalStr}\n📞 ${wa_number}\n📅 ${tgl}`;
-            await sendWA(waSession, userGroupJid, notif, true).catch(() => {});
+          // Recap ke grup WA — format sama dengan recap closing Botwa.
+          // COD = closing saat konfirmasi → recap sekarang.
+          // Transfer = baru closing setelah bukti TF di-ACC → recap dikirim dari halaman QC Transfer.
+          const rincianRO = buatRincian({
+            hitung, total, bayar, ekspedisi: ekspedisiDB,
+            customerAlamat: customer.alamat, lastOrder, keluhan: convState.keluhan,
+          });
+          const roId = insertedRO?.[0]?.id;
+          if (roId) {
+            // Kolom rincian (sql/2026-12-29-ro-rincian.sql) — gagal diam-diam kalau belum ada
+            await sbPatch('repeat_orders', `?id=eq.${roId}&user_id=eq.${userId}`, { rincian: rincianRO })
+              .catch(e => console.error('[REPEAT_ORDER] Gagal simpan rincian:', e.message));
+          }
+          if (userGroupJid && bayar !== 'transfer') {
+            try {
+              const recap = await susunRecap({
+                userId, product, rincian: rincianRO, customerNama: customer.nama,
+                ro: { qty, bayar, total_harga: total, ekspedisi: ekspedisiDB, customer_phone: wa_number, customer_nama: customer.nama, product_id: product?.id, product_nama: product?.nama },
+              });
+              await sendWA(waSession, userGroupJid, recap, true).catch(() => {});
+            } catch (e) {
+              console.error('[REPEAT_ORDER] Gagal kirim recap grup:', e.message);
+            }
           }
         }
       } catch(e) {
