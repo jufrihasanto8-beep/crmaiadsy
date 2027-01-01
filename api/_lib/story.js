@@ -96,8 +96,9 @@ async function uploadMedia(userId, mediaUrl) {
 /** Resolve toko (user) + produk dari session WA yang menerima story */
 async function resolveToko(sessionId) {
   if (!sessionId) return { userId: null, product: null };
+  // select=* supaya tetap jalan walau kolom story_tandai_dilihat belum ada (SQL belum dijalankan)
   const prods = await sbGet('products',
-    `?wa_session_id=eq.${encodeURIComponent(sessionId)}&aktif=eq.true&select=id,user_id,nama&limit=1`
+    `?wa_session_id=eq.${encodeURIComponent(sessionId)}&aktif=eq.true&select=*&limit=1`
   ).catch(() => []);
   if (prods.length) return { userId: prods[0].user_id, product: prods[0] };
   // Cara lama: session_id = user_id
@@ -124,8 +125,24 @@ async function cariCustomer(userId, jid) {
 }
 
 /**
+ * Tanda "dilihat" (nomor CS muncul di daftar yang nonton story).
+ * Nyala kecuali saklar produk dimatikan (products.story_tandai_dilihat = false).
+ * Hanya untuk pelanggan yang ada di CRM; yang lain tidak pernah ditandai.
+ * Jeda acak supaya tidak kelihatan seperti bot yang nonton detik itu juga.
+ */
+const JEDA_MIN_MS = 20 * 1000;
+const JEDA_MAX_MS = 3 * 60 * 1000;
+function tandaDilihat(product) {
+  if (product && product.story_tandai_dilihat === false) return {};
+  const jeda = JEDA_MIN_MS + Math.floor(Math.random() * (JEDA_MAX_MS - JEDA_MIN_MS));
+  return { tandai_dilihat: true, jeda_ms: jeda };
+}
+
+/**
  * Simpan satu story. Tidak pernah melempar error dan tidak pernah kirim WA.
- * @returns {Promise<{saved: boolean, reason?: string, id?: string}>}
+ * Kalau pelanggan ada di CRM, balasan bisa membawa { tandai_dilihat: true, jeda_ms }:
+ * gateway yang memutuskan kirim tanda dibaca untuk story itu setelah jeda tersebut.
+ * @returns {Promise<{saved: boolean, reason?: string, id?: string, tandai_dilihat?: boolean, jeda_ms?: number}>}
  */
 async function simpanStory(body) {
   try {
@@ -145,13 +162,15 @@ async function simpanStory(body) {
     const tipe = tipeStory(body.message_type, mediaUrl);
     // Story kosong (reaksi, hapus story, pesan sistem) → tidak disimpan
     if (tipe === 'text' && !caption) return { saved: false, reason: 'story_kosong' };
+    const lihat = tandaDilihat(product);
 
     const wamid = body.msg_id ? String(body.msg_id).slice(0, 200) : null;
     if (wamid) {
       const ada = await sbGet('story_pelanggan',
         `?user_id=eq.${encodeURIComponent(userId)}&wamid=eq.${encodeURIComponent(wamid)}&select=id&limit=1`
       );
-      if (ada.length) return { saved: false, reason: 'dobel', id: ada[0].id };
+      // Dobel (story sama masuk lagi, misal lewat nomor CS lain) → tetap boleh ditandai dilihat
+      if (ada.length) return { saved: false, reason: 'dobel', id: ada[0].id, ...lihat };
     }
 
     const media = mediaUrl ? await uploadMedia(userId, mediaUrl) : null;
@@ -171,7 +190,7 @@ async function simpanStory(body) {
       posted_at: waktuPosting(body.timestamp || body.message_timestamp) || new Date().toISOString(),
     });
     console.log(`[story] tersimpan dari ${customer.nama || customer.wa_number} (${tipe}${media ? ', media' : ''})`);
-    return { saved: true, id: rows?.[0]?.id };
+    return { saved: true, id: rows?.[0]?.id, ...lihat };
   } catch (e) {
     // 23505 = dobel (dua session menerima story yang sama bersamaan)
     if (/23505|duplicate key/i.test(e.message)) return { saved: false, reason: 'dobel' };

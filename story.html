@@ -56,7 +56,7 @@ body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; 
     <div class="page-header">
       <div>
         <div class="page-title">📸 Story Pelanggan</div>
-        <div class="page-sub">Story WA dari pelanggan yang ada di CRM · hanya untuk dilihat, belum ada balasan</div>
+        <div class="page-sub">Story WA dari pelanggan yang ada di CRM · belum ada balasan</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <input type="text" class="search-input" id="search-inp" placeholder="🔍 Cari nama / nomor / caption..." oninput="render()">
@@ -65,7 +65,8 @@ body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; 
           <option value="7" selected>7 hari</option>
           <option value="30">30 hari</option>
         </select>
-        <button class="btn btn-ghost btn-sm" onclick="tandaiSemua()">✓ Tandai semua dilihat</button>
+        <button class="btn btn-ghost btn-sm" onclick="bukaSaklar()">👁️ Tanda dilihat</button>
+        <button class="btn btn-ghost btn-sm" onclick="tandaiSemua()">✓ Tandai semua dibuka</button>
         <button class="btn btn-ghost btn-sm" onclick="load()">↻ Refresh</button>
       </div>
     </div>
@@ -73,14 +74,14 @@ body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; 
     <div class="page-body">
       <div class="stats-row">
         <div class="stat-card"><div class="stat-label">Story 24 jam</div><div class="stat-val" id="st-24" style="color:#3b82f6">-</div></div>
-        <div class="stat-card"><div class="stat-label">Belum Dilihat</div><div class="stat-val" id="st-baru" style="color:#22c55e">-</div></div>
+        <div class="stat-card"><div class="stat-label">Belum Dibuka</div><div class="stat-val" id="st-baru" style="color:#22c55e">-</div></div>
         <div class="stat-card"><div class="stat-label">Pelanggan Posting</div><div class="stat-val" id="st-cust" style="color:#a78bfa">-</div></div>
         <div class="stat-card"><div class="stat-label">Total di Periode</div><div class="stat-val" id="st-total" style="color:#94a3b8">-</div></div>
       </div>
 
       <div class="tabs" id="tabs">
         <button class="tab-btn active" data-tab="semua" onclick="setTab(this)">Semua</button>
-        <button class="tab-btn" data-tab="baru" onclick="setTab(this)">Belum Dilihat</button>
+        <button class="tab-btn" data-tab="baru" onclick="setTab(this)">Belum Dibuka</button>
         <button class="tab-btn" data-tab="image" onclick="setTab(this)">Foto</button>
         <button class="tab-btn" data-tab="video" onclick="setTab(this)">Video</button>
         <button class="tab-btn" data-tab="text" onclick="setTab(this)">Teks</button>
@@ -101,6 +102,20 @@ body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; 
       <button class="modal-close" onclick="tutupDetail()">&times;</button>
     </div>
     <div class="modal-body" id="ms-body"></div>
+  </div>
+</div>
+
+<!-- MODAL: saklar tanda dilihat per produk -->
+<div class="modal-overlay" id="m-saklar" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">👁️ Kelihatan nonton story</div>
+      <button class="modal-close" onclick="document.getElementById('m-saklar').classList.remove('open')">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="note-box">Kalau nyala, nomor CS produk itu muncul di daftar yang nonton story pelanggan (20 detik sampai 3 menit setelah story masuk). Hanya untuk pelanggan yang ada di CRM. Kalau mati, story cuma disimpan di sini.</div>
+      <div id="saklar-list"></div>
+    </div>
   </div>
 </div>
 
@@ -306,8 +321,41 @@ async function tandai(ids) {
 
 function tandaiSemua() {
   const ids = rows.filter(s => !s.dilihat_at).map(s => s.id);
-  if (!ids.length) return toast('Semua story sudah dilihat');
-  tandai(ids).then(() => toast(`${ids.length} story ditandai dilihat`, 'success'));
+  if (!ids.length) return toast('Semua story sudah dibuka');
+  tandai(ids).then(() => toast(`${ids.length} story ditandai sudah dibuka`, 'success'));
+}
+
+async function bukaSaklar() {
+  const wrap = document.getElementById('saklar-list');
+  wrap.innerHTML = '<div class="empty-state" style="padding:20px"><div class="spinner" style="margin:0 auto"></div></div>';
+  document.getElementById('m-saklar').classList.add('open');
+  sbCacheClear('products');
+  let prods = [];
+  try {
+    prods = await sbGet('products', `user_id=eq.${user.id}&order=nama.asc&select=id,nama,aktif,wa_phone,story_tandai_dilihat`);
+  } catch (e) {
+    wrap.innerHTML = /story_tandai_dilihat/.test(e.message)
+      ? '<div class="note-box" style="color:#f59e0b">Saklar belum aktif di database (SQL tanda dilihat belum dijalankan). Sementara ini semua produk dianggap nyala.</div>'
+      : `<div class="text-red">Gagal memuat produk: ${escH(e.message)}</div>`;
+    return;
+  }
+  if (!prods.length) { wrap.innerHTML = '<div class="text-dim text-sm">Belum ada produk.</div>'; return; }
+  wrap.innerHTML = prods.map(p => `
+    <label class="chk" style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer">
+      <input type="checkbox" ${p.story_tandai_dilihat !== false ? 'checked' : ''} onchange="ubahSaklar('${p.id}', this)">
+      <span style="flex:1"><b>${escH(p.nama)}</b>${p.wa_phone ? ` <span class="text-dim text-sm">· ${escH(fmtHp(p.wa_phone))}</span>` : ''}${p.aktif === false ? ' <span class="bdg bdg-gray">nonaktif</span>' : ''}</span>
+    </label>`).join('');
+}
+
+async function ubahSaklar(id, el) {
+  el.disabled = true;
+  try {
+    await sbPatch('products', `id=eq.${id}&user_id=eq.${user.id}`, { story_tandai_dilihat: el.checked });
+    toast(el.checked ? 'Nomor CS akan kelihatan nonton story' : 'Story cuma disimpan, tidak kelihatan nonton', 'success');
+  } catch (e) {
+    el.checked = !el.checked;
+    toast('Gagal menyimpan saklar', 'error');
+  } finally { el.disabled = false; }
 }
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') tutupDetail(); });

@@ -35,15 +35,40 @@ seperti pesan biasa, ditambah penanda story:
 Catatan:
 - Pesan story yang kosong (reaksi, hapus story / protocolMessage) boleh dikirim,
   webhook akan membuangnya sendiri, tapi lebih hemat kalau di-skip di gateway.
-- Jangan panggil `readMessages` / kirim tanda "dibaca" untuk story, supaya pelanggan
-  tidak melihat nomor CS membuka story-nya (tahap 1 hanya menyimpan).
+- Jangan kirim tanda "dibaca" untuk SEMUA story. Kirim hanya kalau balasan webhook
+  memintanya (lihat bagian di bawah). Story dari nomor yang bukan pelanggan CRM
+  tidak pernah ditandai dilihat.
 - Story hanya sampai ke nomor CS kalau pelanggan menyimpan nomor CS di kontaknya.
 - Body webhook dibatasi 10 MB, jadi video besar cukup dikirim tanpa `media_url`
   (halaman Story tetap menampilkan caption dan tulisan "media tidak tersimpan").
+
+## Tanda dilihat (nomor CS muncul di daftar yang nonton)
+
+Webhook yang memutuskan. Balasan JSON webhook untuk story berbentuk:
+
+```js
+{ ok: true, story: true, saved: true, tandai_dilihat: true, jeda_ms: 74000 }
+```
+
+`tandai_dilihat: true` hanya muncul kalau pengirim ada di tabel customers toko itu
+dan saklar produk (`products.story_tandai_dilihat`, default nyala) tidak dimatikan.
+Gateway cukup menunggu balasan webhook, lalu:
+
+```js
+const r = await res.json().catch(() => ({}));
+if (r.story && r.tandai_dilihat) {
+  setTimeout(() => sock.readMessages([msg.key]).catch(() => {}), Math.min(Number(r.jeda_ms) || 30000, 5 * 60 * 1000));
+}
+```
+
+`msg.key` dipakai apa adanya (`remoteJid: 'status@broadcast'`, `id`, `participant`).
+Kalau nomor CS mematikan "Laporan dibaca" di privasi WA, nama CS tetap tidak muncul
+di daftar penonton.
 
 ## Sinkron VPS
 
 `crm-server` di VPS menjalankan salinan kode `api/` sendiri, jadi setelah merge:
 1. Salin `api/webhook-baileys.js` dan `api/_lib/story.js` ke `/root/baileys-crm`.
 2. Ubah gateway seperti di atas.
-3. Restart `crm-server` dan `crm-gateway` saja.
+3. Jalankan `sql/2027-01-01-story-dilihat.sql` (saklar per produk).
+4. Restart `crm-server` dan `crm-gateway` saja.
