@@ -350,6 +350,7 @@ function renderSidebar(activePage) {
     pelanggan:  `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/><circle cx='9' cy='7' r='4'/><polyline points='16 11 18 13 22 9'/></svg>`,
     'all-orders': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><rect x='8' y='2' width='8' height='4' rx='1'/><path d='M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2'/><path d='M12 11h4'/><path d='M12 16h4'/><path d='M8 11h.01'/><path d='M8 16h.01'/></svg>`,
     'qc-transfer': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z'/><path d='m9 12 2 2 4-4'/></svg>`,
+    story:      `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M12 2a10 10 0 0 1 7.38 16.75'/><path d='M12 22a10 10 0 0 1-7.38-16.75' stroke-dasharray='2 3'/><circle cx='12' cy='12' r='4'/></svg>`,
     'followup-pelanggan': `<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/><path d='M10.3 21a1.94 1.94 0 0 0 3.4 0'/><path d='m15 3 2 2-2 2'/></svg>`,
   };
   const nav = [
@@ -360,6 +361,7 @@ function renderSidebar(activePage) {
     ['qc-transfer','qc-transfer.html','QC Transfer'],
     ['followup',   'followup.html',   'Follow-up'],
     ['pelanggan',  'pelanggan.html',  'Pelanggan'],
+    ['story',      'story.html',      'Story Pelanggan'],
     ['followup-pelanggan', 'followup-pelanggan.html', 'FU Pelanggan'],
     ['pipeline',        'pipeline.html',        'Pipeline FU'],
     ['pipeline-pelanggan', 'pipeline-pelanggan.html', 'Pipeline Pelanggan'],

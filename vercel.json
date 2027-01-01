@@ -9,7 +9,8 @@
     "api/config.js": { "maxDuration": 10 },
     "api/generate-schedules.js": { "maxDuration": 300 },
     "api/generate-schedules-pelanggan.js": { "maxDuration": 60 },
-    "api/qc-transfer.js": { "maxDuration": 30 }
+    "api/qc-transfer.js": { "maxDuration": 30 },
+    "api/story.js": { "maxDuration": 30 }
   },
   "crons": [
     {

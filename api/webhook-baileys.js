@@ -17,6 +17,7 @@ const { safeEqual } = require('./_lib/auth');
 const { phoneInFilter } = require('./_lib/phone');
 const { simpanBuktiTF, tandaiMenungguBukti } = require('./_lib/bukti-tf');
 const { buatRincian, susunRecap } = require('./_lib/repeat-recap');
+const { isStoryPayload, simpanStory } = require('./_lib/story');
 
 /* ── ENV VARS (CRM-specific, tidak di-share ke _lib) ─────── */
 const ANTHROPIC_KEY      = process.env.ANTHROPIC_KEY;
@@ -716,6 +717,12 @@ module.exports = async function handler(req, res) {
     if (!WEBHOOK_SECRET || typeof body.secret !== 'string' || !safeEqual(body.secret, WEBHOOK_SECRET)) {
       console.warn('Secret tidak valid — tidak cocok');
       return res.status(200).json({ ok: false, reason: 'invalid_secret' });
+    }
+
+    // ── Story WA pelanggan (status@broadcast): simpan saja, tidak dibalas, lalu selesai ──
+    if (isStoryPayload(body)) {
+      const hasil = await simpanStory(body);
+      return res.status(200).json({ ok: true, story: true, ...hasil });
     }
 
     const reply_jid   = body.reply_jid || normalizeWA(body.wa_number || ''); // untuk kirim WA (LID atau normal)
