@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<link rel="icon" type="image/png" href="img/logo-adsy.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Story Pelanggan — AI CRM Adsy</title>
+<link rel="stylesheet" href="css/style.css">
+<style>
+.bdg { display:inline-flex; align-items:center; gap:4px; padding:3px 9px; border-radius:20px; font-size:11px; font-weight:600; white-space:nowrap; }
+.bdg-gray  { background:rgba(100,116,139,.1); color:#94a3b8; border:1px solid rgba(100,116,139,.2); }
+.bdg-blue  { background:rgba(59,130,246,.1);  color:#60a5fa; border:1px solid rgba(59,130,246,.2); }
+.bdg-green { background:rgba(16,185,129,.1);  color:#34d399; border:1px solid rgba(16,185,129,.2); }
+.bdg-amber { background:rgba(245,158,11,.1);  color:#fbbf24; border:1px solid rgba(245,158,11,.2); }
+.bdg-red   { background:rgba(239,68,68,.1);   color:#f87171; border:1px solid rgba(239,68,68,.2); }
+body.light .bdg-gray { color:#64748b; } body.light .bdg-blue { color:#2563eb; }
+body.light .bdg-green { color:#059669; } body.light .bdg-amber { color:#d97706; } body.light .bdg-red { color:#dc2626; }
+
+.story-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:14px; }
+.story-card { background:var(--card, var(--bg-2, transparent)); border:1px solid var(--border); border-radius:14px; overflow:hidden; cursor:pointer; display:flex; flex-direction:column; transition:border-color .15s; }
+.story-card:hover { border-color:rgba(59,130,246,.45); }
+.story-card.baru { border-color:rgba(34,197,94,.55); }
+.story-media { position:relative; aspect-ratio:9/12; background:#0f172a; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+.story-media img, .story-media video { width:100%; height:100%; object-fit:cover; }
+.story-media .teks { padding:18px; color:#fff; font-size:15px; font-weight:600; text-align:center; line-height:1.4; white-space:pre-wrap; word-break:break-word; max-height:100%; overflow:hidden; background:linear-gradient(135deg,#1e3a8a,#7c3aed); width:100%; height:100%; display:flex; align-items:center; justify-content:center; }
+.story-media .kosong { color:#94a3b8; font-size:12px; text-align:center; padding:12px; }
+.story-media .tag { position:absolute; top:8px; left:8px; }
+.story-media .tag-baru { position:absolute; top:8px; right:8px; }
+.story-body { padding:10px 12px 12px; display:flex; flex-direction:column; gap:5px; }
+.story-nama { font-weight:600; font-size:13px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.story-sub  { font-size:11px; color:var(--text-2); }
+.story-cap  { font-size:12px; color:var(--text); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.story-badges { display:flex; flex-wrap:wrap; gap:4px; margin-top:2px; }
+
+.det-wrap { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px; }
+@media (max-width:720px) { .det-wrap { grid-template-columns:1fr; } }
+.det-media { background:#0f172a; border-radius:12px; overflow:hidden; display:flex; align-items:center; justify-content:center; min-height:280px; }
+.det-media img, .det-media video { max-width:100%; max-height:66vh; display:block; }
+.det-media .teks { padding:28px; color:#fff; font-size:17px; font-weight:600; text-align:center; white-space:pre-wrap; background:linear-gradient(135deg,#1e3a8a,#7c3aed); width:100%; min-height:280px; display:flex; align-items:center; justify-content:center; }
+.kv { display:grid; grid-template-columns:120px 1fr; gap:6px 10px; font-size:13px; }
+.kv .k { color:var(--text-2); font-size:12px; }
+.kv .v { color:var(--text); font-weight:500; word-break:break-word; }
+.det-sec { font-size:11px; text-transform:uppercase; letter-spacing:.3px; color:var(--text-2); font-weight:600; margin:14px 0 8px; }
+.det-cap { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:13px; color:var(--text); white-space:pre-wrap; word-break:break-word; }
+.note-box { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:12px; color:var(--text-2); margin-bottom:12px; white-space:pre-wrap; }
+.filter-sel { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:12px; }
+</style>
+</head>
+<body>
+<script src="js/auth-fetch.js"></script>
+<script>if(localStorage.getItem('cs_theme')!=='dark')document.body.classList.add('light');</script>
+<div class="app-layout">
+  <div id="sidebar"></div>
+
+  <div class="main-content">
+    <div class="page-header">
+      <div>
+        <div class="page-title">📸 Story Pelanggan</div>
+        <div class="page-sub">Story WA dari pelanggan yang ada di CRM · hanya untuk dilihat, belum ada balasan</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="text" class="search-input" id="search-inp" placeholder="🔍 Cari nama / nomor / caption..." oninput="render()">
+        <select class="filter-sel" id="hari-sel" onchange="load()">
+          <option value="1">24 jam terakhir</option>
+          <option value="7" selected>7 hari</option>
+          <option value="30">30 hari</option>
+        </select>
+        <button class="btn btn-ghost btn-sm" onclick="tandaiSemua()">✓ Tandai semua dilihat</button>
+        <button class="btn btn-ghost btn-sm" onclick="load()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="page-body">
+      <div class="stats-row">
+        <div class="stat-card"><div class="stat-label">Story 24 jam</div><div class="stat-val" id="st-24" style="color:#3b82f6">-</div></div>
+        <div class="stat-card"><div class="stat-label">Belum Dilihat</div><div class="stat-val" id="st-baru" style="color:#22c55e">-</div></div>
+        <div class="stat-card"><div class="stat-label">Pelanggan Posting</div><div class="stat-val" id="st-cust" style="color:#a78bfa">-</div></div>
+        <div class="stat-card"><div class="stat-label">Total di Periode</div><div class="stat-val" id="st-total" style="color:#94a3b8">-</div></div>
+      </div>
+
+      <div class="tabs" id="tabs">
+        <button class="tab-btn active" data-tab="semua" onclick="setTab(this)">Semua</button>
+        <button class="tab-btn" data-tab="baru" onclick="setTab(this)">Belum Dilihat</button>
+        <button class="tab-btn" data-tab="image" onclick="setTab(this)">Foto</button>
+        <button class="tab-btn" data-tab="video" onclick="setTab(this)">Video</button>
+        <button class="tab-btn" data-tab="text" onclick="setTab(this)">Teks</button>
+      </div>
+
+      <div id="list-wrap">
+        <div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat story...</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: detail story -->
+<div class="modal-overlay" id="m-story" onclick="if(event.target===this)tutupDetail()">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <div class="modal-title" id="ms-title">Story</div>
+      <button class="modal-close" onclick="tutupDetail()">&times;</button>
+    </div>
+    <div class="modal-body" id="ms-body"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+function escH(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function fmtHp(raw) {
+  let n = String(raw||'').split('@')[0].replace(/\D/g,'');
+  if (!n) return '-';
+  if (n.length > 13) return n; // LID
+  if (n.startsWith('62')) n = '0' + n.slice(2);
+  return n.replace(/^(\d{4})(\d{4})(\d+)$/, '$1-$2-$3');
+}
+function fmtDT(iso) {
+  if (!iso) return '-';
+  return new Date(iso).toLocaleString('id-ID', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+}
+function fmtTgl(d) {
+  if (!d) return '-';
+  return new Date(d).toLocaleDateString('id-ID', { day:'numeric', month:'short', year:'numeric' });
+}
+function sejak(iso) {
+  if (!iso) return '';
+  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 1) return 'baru saja';
+  if (m < 60) return `${m} menit lalu`;
+  const j = Math.round(m / 60);
+  if (j < 24) return `${j} jam lalu`;
+  return `${Math.round(j / 24)} hari lalu`;
+}
+</script>
+<script src="js/app.js"></script>
+<script src="js/prod-switcher.js"></script>
+<script>
+const TIPE = { image: ['bdg-blue', '🖼️ Foto'], video: ['bdg-amber', '🎬 Video'], text: ['bdg-gray', '💬 Teks'] };
+let user = null, rows = [], tab = 'semua', belumAktif = false;
+
+async function init() {
+  await initConfig();
+  user = requireAuth();
+  if (!user) return;
+  renderSidebar('story');
+  checkBotStatus();
+  window.addEventListener('productSwitch', () => load());
+  await load();
+}
+
+async function load() {
+  document.getElementById('list-wrap').innerHTML = '<div class="empty-state"><div class="spinner" style="margin:0 auto 12px"></div>Memuat story...</div>';
+  const q = new URLSearchParams({ action: 'list', hari: document.getElementById('hari-sel').value });
+  if (window.__activeProductFilter) q.set('product_id', window.__activeProductFilter);
+  try {
+    const r = await fetch('/api/story?' + q.toString());
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    rows = d.stories || [];
+    belumAktif = !!d.belum_aktif;
+  } catch (e) {
+    document.getElementById('list-wrap').innerHTML = `<div class="empty-state"><div class="text-red">Gagal memuat: ${escH(e.message)}</div></div>`;
+    return;
+  }
+  const t24 = Date.now() - 864e5;
+  document.getElementById('st-24').textContent    = rows.filter(s => new Date(s.posted_at || s.created_at).getTime() >= t24).length;
+  document.getElementById('st-baru').textContent  = rows.filter(s => !s.dilihat_at).length;
+  document.getElementById('st-cust').textContent  = new Set(rows.map(s => s.customer_id || s.wa_number)).size;
+  document.getElementById('st-total').textContent = rows.length;
+  render();
+}
+
+function setTab(btn) {
+  document.querySelectorAll('#tabs .tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  tab = btn.dataset.tab;
+  render();
+}
+
+function filtered() {
+  const q = document.getElementById('search-inp').value.toLowerCase().trim();
+  return rows.filter(s => {
+    if (tab === 'baru' && s.dilihat_at) return false;
+    if (['image','video','text'].includes(tab) && s.tipe !== tab) return false;
+    if (!q) return true;
+    const c = s.customer || {};
+    return `${c.nama || ''} ${s.push_name || ''} ${s.wa_number || ''} ${s.caption || ''} ${c.produk || ''} ${s.product_nama || ''}`.toLowerCase().includes(q);
+  });
+}
+
+/* Status pelanggan: order terakhir (tabel orders) dulu, lalu status di data customer */
+function statusOrder(s) {
+  const o = s.order_terakhir;
+  const st = String(o?.status_resi || s.customer?.status || '').trim();
+  if (!st) return ['bdg-gray', 'Status order -'];
+  const l = st.toLowerCase();
+  if (/deliver|diterima|selesai|sampai/.test(l)) return ['bdg-green', '✅ ' + st];
+  if (/retur|rts|gagal|batal|cancel|undel/.test(l)) return ['bdg-red', '⚠️ ' + st];
+  return ['bdg-amber', '🚚 ' + st];
+}
+
+function mediaHtml(s, besar) {
+  if (s.tipe === 'text') return `<div class="teks">${escH(s.caption || '')}</div>`;
+  if (!s.media_link) return `<div class="kosong">${s.tipe === 'video' ? '🎬' : '🖼️'}<br>Media tidak tersimpan${s.media_path ? ' (link gagal dibuat)' : ''}</div>`;
+  if (s.tipe === 'video') {
+    return besar
+      ? `<video src="${escH(s.media_link)}" controls autoplay playsinline></video>`
+      : `<video src="${escH(s.media_link)}#t=0.5" muted playsinline preload="metadata"></video>`;
+  }
+  return `<img src="${escH(s.media_link)}" alt="story" loading="lazy" onerror="this.outerHTML='<div class=&quot;kosong&quot;>Link foto kedaluwarsa, klik Refresh</div>'">`;
+}
+
+function render() {
+  const list = filtered();
+  const warn = belumAktif
+    ? `<div class="note-box" style="color:#f59e0b">Fitur Story belum aktif di database (SQL story belum dijalankan). Story pelanggan belum tersimpan.</div>` : '';
+  if (!list.length) {
+    document.getElementById('list-wrap').innerHTML = warn + `<div class="empty-state"><div class="empty-icon">📸</div><div class="empty-title">${rows.length ? 'Tidak ada story yang cocok' : 'Belum ada story pelanggan'}</div><div class="empty-sub">Story muncul di sini kalau pelanggan yang ada di CRM posting story WA dan menyimpan nomor CS</div></div>`;
+    return;
+  }
+  document.getElementById('list-wrap').innerHTML = warn + `<div class="story-grid">${list.map(cardHtml).join('')}</div>`;
+}
+
+function cardHtml(s) {
+  const c = s.customer || {};
+  const [tc, tl] = TIPE[s.tipe] || TIPE.text;
+  const [oc, ol] = statusOrder(s);
+  const produk = s.order_terakhir?.produk || c.produk || s.product_nama;
+  return `
+  <div class="story-card${s.dilihat_at ? '' : ' baru'}" onclick="bukaDetail('${s.id}')">
+    <div class="story-media">
+      ${mediaHtml(s, false)}
+      <span class="bdg ${tc} tag">${tl}</span>
+      ${s.dilihat_at ? '' : '<span class="bdg bdg-green tag-baru">Baru</span>'}
+    </div>
+    <div class="story-body">
+      <div class="story-nama">${escH(c.nama || s.push_name || fmtHp(s.wa_number))}</div>
+      <div class="story-sub">${escH(fmtHp(s.wa_number))} · ${escH(sejak(s.posted_at || s.created_at))}</div>
+      ${s.tipe !== 'text' && s.caption ? `<div class="story-cap">${escH(s.caption)}</div>` : ''}
+      <div class="story-badges">
+        ${produk ? `<span class="bdg bdg-blue">${escH(produk)}</span>` : ''}
+        <span class="bdg ${oc}">${escH(ol)}</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function bukaDetail(id) {
+  const s = rows.find(r => r.id === id);
+  if (!s) return;
+  const c = s.customer || {};
+  const o = s.order_terakhir || null;
+  const [oc, ol] = statusOrder(s);
+  document.getElementById('ms-title').textContent = `Story ${c.nama || s.push_name || fmtHp(s.wa_number)}`;
+  document.getElementById('ms-body').innerHTML = `
+    <div class="det-wrap">
+      <div>
+        <div class="det-media">${mediaHtml(s, true)}</div>
+        ${s.tipe !== 'text' && s.caption ? `<div class="det-sec">Caption</div><div class="det-cap">${escH(s.caption)}</div>` : ''}
+      </div>
+      <div>
+        <div class="det-sec" style="margin-top:0">Pelanggan</div>
+        <div class="kv">
+          <div class="k">Nama</div><div class="v">${escH(c.nama || s.push_name || '-')}</div>
+          <div class="k">Nomor</div><div class="v">${escH(fmtHp(s.wa_number))}</div>
+          <div class="k">Diposting</div><div class="v">${escH(fmtDT(s.posted_at || s.created_at))}</div>
+          <div class="k">Dilihat nomor CS</div><div class="v">${escH(s.product_nama || '-')}</div>
+          <div class="k">Repeat order</div><div class="v">${c.total_repeat ? `${c.total_repeat}x` : '-'}</div>
+        </div>
+        <div class="det-sec">Order terakhir</div>
+        <div class="kv">
+          <div class="k">Produk</div><div class="v">${escH(o?.produk || c.produk || '-')}${(o?.jumlah_produk || c.qty) ? ` · ${escH(o?.jumlah_produk || c.qty)} pcs` : ''}</div>
+          <div class="k">Tanggal order</div><div class="v">${escH(fmtTgl(o?.tanggal || c.tgl_order))}</div>
+          <div class="k">Status</div><div class="v"><span class="bdg ${oc}">${escH(ol)}</span></div>
+          <div class="k">Ekspedisi</div><div class="v">${escH(o?.ekspedisi || c.ekspedisi || '-')}${(o?.nomer_resi || c.no_resi) ? ` · ${escH(o?.nomer_resi || c.no_resi)}` : ''}</div>
+          <div class="k">Diterima</div><div class="v">${escH(fmtTgl(o?.tgl_delivered || c.tgl_delivered))}</div>
+          <div class="k">Jumlah order</div><div class="v">${o?.jumlah_order ? `${o.jumlah_order}x` : '-'}</div>
+        </div>
+        <div class="note-box" style="margin-top:14px">Balas story belum ada di tahap ini. Kalau mau menanggapi, chat pelanggan dari HP CS seperti biasa.</div>
+      </div>
+    </div>`;
+  document.getElementById('m-story').classList.add('open');
+  if (!s.dilihat_at) tandai([s.id]);
+}
+
+function tutupDetail() {
+  const v = document.querySelector('#ms-body video');
+  if (v) v.pause();
+  document.getElementById('m-story').classList.remove('open');
+}
+
+async function tandai(ids) {
+  if (!ids.length) return;
+  try {
+    const r = await fetch('/api/story?action=dilihat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+    });
+    if (!r.ok) throw new Error();
+    const now = new Date().toISOString();
+    rows.forEach(s => { if (ids.includes(s.id) && !s.dilihat_at) s.dilihat_at = now; });
+    document.getElementById('st-baru').textContent = rows.filter(s => !s.dilihat_at).length;
+    render();
+  } catch { /* abaikan: tanda "Baru" tetap tampil */ }
+}
+
+function tandaiSemua() {
+  const ids = rows.filter(s => !s.dilihat_at).map(s => s.id);
+  if (!ids.length) return toast('Semua story sudah dilihat');
+  tandai(ids).then(() => toast(`${ids.length} story ditandai dilihat`, 'success'));
+}
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape') tutupDetail(); });
+init();
+</script>
+</body>
+</html>
